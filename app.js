@@ -371,7 +371,7 @@
     }
     const views = { landlord: L, tenant: TN, caretaker: C }[session.role];
     const view = views[a] || views.home;
-    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', reminders: 'more', activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
+    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', reminders: 'more', activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', helper: 'home', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
     app.innerHTML = shell(view(b), active);
     const r = location.hash;
     if (r !== lastRoute) {
@@ -692,12 +692,13 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <nav class="actions-list" aria-label="What would you like to do?">
           ${[
             // [tag, attributes, icon, big label, plain explanation, tone]
-            ['button', 'data-action="recordPayment"', 'plus', 'Record a payment', 'A tenant paid you? Write it down here', 'main'],
+            ['button', 'data-action="helper" data-flow="tenant"', 'user', 'Add a new tenant', "I'll ask you one question at a time", 'main'],
+            ['button', 'data-action="helper" data-flow="payment"', 'plus', 'Record a payment', 'A tenant paid you? Answer a few quick questions', 'main'],
             ['button', 'data-action="smsPay"', 'sms', 'Record from a payment SMS', 'Paste MTN MoMo or Airtel Money messages'],
             ['a', 'href="#/payments"', 'receipt', 'Payments and receipts', 'See every payment and open its receipt'],
             ['a', 'href="#/collections"', 'chart', 'See graphs of your money', `${money(ms.received)} received in ${monthName}`],
             ['button', 'data-action="jump" data-to="sec-attention"', 'clock', 'Who has not paid', overdue.length ? `${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late · ${money(overdueSum)}` : 'Everyone has paid', overdue.length ? 'warn' : ''],
-            ['button', `data-action="remindAll"${overdue.length ? '' : ' disabled'}`, 'bell', 'Remind late tenants', overdue.length ? 'Send them a WhatsApp or SMS' : 'Nobody to remind'],
+            ['button', 'data-action="helper" data-flow="remind"', 'bell', 'Send reminders', overdue.length ? `${overdue.length} late · choose who gets a WhatsApp or SMS` : 'Remind tenants who owe rent'],
             ['button', 'data-action="newNotice"', 'notice', 'Send a notice', 'Tell tenants about water, power or rent'],
             ['a', 'href="#/tenants"', 'users', 'My tenants', `${activeTenants().length} tenants · phone numbers and balances`],
             ['a', 'href="#/properties"', 'building', 'My properties', `${liveProps().length} propert${liveProps().length === 1 ? 'y' : 'ies'} · houses, rooms, shops and rent`],
@@ -1185,6 +1186,276 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="small faint">Bemba and Nyanja wording is a first draft — have a native speaker review it before launch.</div></div>
       </section>` : ''}`;
   };
+  /* ---------- Step-by-step helper ----------
+     Instead of a big form, the app asks one question at a time, like a chat, and shows everything
+     before saving ("Is this correct?"). No AI and no internet: it all happens on the phone.
+     Flows: add a tenant, record a payment, send reminders. Each step can be answered by tapping a
+     choice or typing; a wrong answer gets a plain explanation and the same question again. */
+  const freeSpaces = (pid) => state.units.filter((u) => u.propertyId === pid && !tenantIn(u)).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  const propsWithSpace = () => liveProps().filter((p) => freeSpaces(p.id).length);
+  const owingTenants = () => activeTenants().filter((t) => acct(t).balance > 0).sort((a, b) => acct(b).balance - acct(a).balance);
+  const lateTenants = () => activeTenants().filter((t) => { const a = acct(t); return a.balance > 0 && a.daysLate > 0; });
+  const daysAgo = (n) => iso(LH.addDays(T(), -n));
+  const amountOf = (v) => { const n = Number(String(v).replace(/[k,\s]/gi, '')); return Math.round(n * 100) / 100; };
+
+  const HELPERS = {
+    /* ---- Add a new tenant ---- */
+    tenant: {
+      title: 'Add a new tenant',
+      start: () => (propsWithSpace().length ? null : {
+        text: liveProps().length ? 'All your houses and rooms have tenants right now. Add a property or more rooms first, then come back.' : "You haven't added a property yet. Add your first property, then come back to add tenants.",
+        after: [{ label: 'Go to my properties', run: () => go('properties') }],
+      }),
+      intro: "Okay, let's add your new tenant. I will ask you one question at a time.",
+      steps: [
+        { key: 'first', type: 'text', ask: () => "What is the tenant's first name?", placeholder: 'e.g. John',
+          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Please type just the first name, using letters. Example: John'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
+        { key: 'last', type: 'text', ask: (a) => `Good. What is ${a.first}'s surname?`, placeholder: 'e.g. Banda',
+          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Please type the surname, using letters. Example: Banda'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
+        { key: 'phone', type: 'phone', ask: (a) => `What is ${a.first}'s phone number? When rent comes from this number by MoMo or Airtel, it is recorded for ${a.first} by itself, and receipts go to it.`, placeholder: 'e.g. 0977 123 456',
+          check: (v) => { const p = LH.cleanPhone(v); if (p.length !== 10 || !LH.network(p)) return "That doesn't look like a Zambian phone number. Please type all 10 digits. Example: 0977 123 456"; const other = activeTenants().find((t) => LH.cleanPhone(t.phone) === p); return other ? `${other.name} already uses that number. Please check it.` : null; },
+          fix: (v) => LH.cleanPhone(v), show: (v) => LH.prettyPhone(v) },
+        { key: 'property', type: 'choice', ask: (a) => `Good. Which property is ${a.first} moving into?`,
+          auto: () => (propsWithSpace().length === 1 ? propsWithSpace()[0].id : undefined), autoSay: (a) => `${a.first} is moving into ${byId(state.properties, a.property).name}, your property with free space.`,
+          choices: () => propsWithSpace().map((p) => ({ value: p.id, label: p.name, sub: `${freeSpaces(p.id).length} free` })), show: (v) => byId(state.properties, v).name, clears: ['space', 'rentOk', 'rent'] },
+        { key: 'space', type: 'choice', ask: (a) => `Which ${helperSpaceWord(byId(state.properties, a.property))} will ${a.first} rent?`,
+          auto: (a) => (freeSpaces(a.property).length === 1 ? freeSpaces(a.property)[0].id : undefined), autoSay: (a) => `${byUnit(a.space).label} is the free one, so I've put ${a.first} there.`,
+          choices: (a) => freeSpaces(a.property).map((u) => ({ value: u.id, label: u.label, sub: `${money(rateNow(u).rent)} a ${perLabel(u)}` })), show: (v) => byUnit(v).label, clears: ['rentOk', 'rent'] },
+        { key: 'rentOk', type: 'choice', ask: (a) => { const u = byUnit(a.space); return `The rent for ${u.label} is ${money(rateNow(u).rent)} a ${perLabel(u)}. Is that what ${a.first} will pay?`; },
+          choices: (a) => [{ value: 'yes', label: `Yes, ${money(rateNow(byUnit(a.space)).rent)}` }, { value: 'no', label: 'No, a different amount' }], show: (v) => (v === 'yes' ? 'Yes' : 'A different amount'), clears: ['rent'] },
+        { key: 'rent', type: 'number', when: (a) => a.rentOk === 'no', ask: (a) => `How much rent will ${a.first} pay a ${perLabel(byUnit(a.space))}?`, placeholder: 'e.g. 1500',
+          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : "That doesn't look like an amount. How much rent? Example: 1500"; }, fix: amountOf, show: (v) => money(v) },
+        { key: 'dueDay', type: 'choice', ask: (a) => (byUnit(a.space).period === 'term' ? `On which day does ${a.first} pay rent, at the start of each term?` : `On which day of the month does ${a.first} pay rent?`), allowText: 'Another day (1 to 31)',
+          choices: () => [1, 5, 10, 15, 25, 30].map((d) => ({ value: d, label: ordinal(d) })),
+          check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 31 ? null : 'Please give a day from 1 to 31. Example: 30'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => `The ${ordinal(v)}` },
+        { key: 'since', type: 'date', ask: (a) => `When does ${a.first} move in?`,
+          choices: () => { const t = T(), next1 = iso(new Date(t.getFullYear(), t.getMonth() + 1, 1)); return [{ value: iso(t), label: 'Today' }, { value: next1, label: `1 ${LH.fmtFormal(parse(next1)).split(' ').slice(1).join(' ')}` }]; },
+          check: (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'Please choose a date.'), show: (v) => LH.fmtFormal(parse(v)) },
+        { key: 'deposit', type: 'number', ask: (a) => `Did ${a.first} pay a deposit? Type the amount, or tap No deposit.`, placeholder: 'e.g. 1500',
+          choices: () => [{ value: 0, label: 'No deposit' }],
+          check: (v) => { const n = amountOf(v); return n >= 0 && n < 10000000 ? null : "That doesn't look like an amount. Example: 1500"; }, fix: amountOf, show: (v) => (v ? money(v) : 'No deposit') },
+        { key: 'lang', type: 'choice', ask: (a) => `Last question: which language should reminders to ${a.first} be in?`,
+          choices: () => Object.entries(LH.LANGS).map(([k, v]) => ({ value: k, label: v })), show: (v) => LH.LANGS[v] },
+      ],
+      summary: (a) => { const u = byUnit(a.space), rent = a.rentOk === 'no' ? a.rent : rateNow(u).rent; return [
+        ['Name', `${a.first} ${a.last}`, 'first'], ['Phone', LH.prettyPhone(a.phone), 'phone'], ['House', `${u.label}, ${byId(state.properties, a.property).name}`, 'space'],
+        ['Rent', `${money(rent)} a ${perLabel(u)}`, 'rentOk'], ['Rent due', u.period === 'term' ? `The ${ordinal(a.dueDay)}, at the start of each term` : `The ${ordinal(a.dueDay)} of every month`, 'dueDay'], ['Moves in', LH.fmtFormal(parse(a.since)), 'since'],
+        ['Deposit', a.deposit ? money(a.deposit) : 'None', 'deposit'], ['Reminders in', LH.LANGS[a.lang], 'lang']]; },
+      save(a) {
+        const u = byUnit(a.space);
+        if (!u || tenantIn(u)) throw new Error(`${u ? u.label : 'That space'} was just taken. Please choose another.`);
+        const t = { id: LH.uid('t'), name: `${a.first} ${a.last}`, phone: a.phone, lines: [], lang: a.lang };
+        state.tenants.push(t);
+        LH.startTenancy(state, t, u.id, a.since, { dueDay: a.dueDay, every: Math.max(1, Number(u.every) || 1), deposit: a.deposit || 0 });
+        // The rent the landlord gave counts from the start of the tenant's first rent period (every period
+        // uses the rent in force on its first day), unless someone else rented this space in that period.
+        let rentNote = '';
+        if (a.rentOk === 'no') {
+          const s0 = parse(a.since); let m0 = s0.getMonth(); if (u.period === 'term') m0 -= m0 % 4;
+          const start = iso(new Date(s0.getFullYear(), m0, 1));
+          const shared = (state.tenancies || []).some((x) => x.unitId === u.id && x.tenantId !== t.id && (x.moveOut || '9999-12-31') >= start);
+          const r = LH.rateAt(u, parse(start));
+          LH.setRate(u, shared ? a.since : start, a.rent, r.service);
+          if (shared) rentNote = ` The new rent of ${money(a.rent)} starts from the next rent period, because the last tenant's rent for this ${perLabel(u)} used the old amount.`;
+        }
+        inviteData(t);
+        log(`Added ${t.name} to ${u.label}, ${byId(state.properties, u.propertyId).name}`);
+        save();
+        return { text: `Done. ${t.name} is added to ${u.label}.${rentNote} Do you want to send ${a.first} a welcome message with the link to the app?`,
+          after: [{ label: `Yes, send ${a.first} a welcome message`, main: true, run: () => inviteSheet(t.id, true) }, { label: `Open ${a.first}'s page`, run: () => go('tenant/' + t.id) }, { label: 'Add another tenant', run: () => startHelper('tenant') }] };
+      },
+      form: (pre) => addTenantSheet(pre && pre.unit),
+    },
+
+    /* ---- Record a payment ---- */
+    payment: {
+      title: 'Record a payment',
+      start: () => (activeTenants().length ? null : { text: "You don't have any tenants yet. Add a tenant first.", after: [{ label: 'Add a new tenant', main: true, run: () => startHelper('tenant') }] }),
+      intro: "Let's record a payment. I will ask you one question at a time.",
+      steps: [
+        { key: 'tenant', type: 'choice', ask: () => 'Who paid? Tap their name, or type it.', allowText: 'Type a name',
+          choices: () => { const owe = owingTenants(), rest = activeTenants().filter((t) => !owe.includes(t)); return [...owe, ...rest].slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: acct(t).balance > 0 ? `owes ${money(acct(t).balance)}` : unitOf(t).label })); },
+          match: (v) => { const words = String(v).toLowerCase().split(/\s+/).filter(Boolean); const hits = activeTenants().filter((t) => words.every((w) => t.name.toLowerCase().includes(w))); return hits; },
+          show: (v) => byId(state.tenants, v).name },
+        { key: 'amount', type: 'number', ask: (a) => { const t = byId(state.tenants, a.tenant), x = acct(t); return `How much did ${first(t.name)} pay?${x.balance > 0 ? ` ${first(t.name)} owes ${money(x.balance)}.` : ''}`; }, placeholder: 'e.g. 1500',
+          choices: (a) => { const x = acct(byId(state.tenants, a.tenant)), out = []; if (x.balance > 0) out.push({ value: x.balance, label: `${money(x.balance)}`, sub: 'all they owe' }); if (x.per && x.per !== x.balance) out.push({ value: x.per, label: money(x.per), sub: 'one rent payment' }); return out; },
+          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : "That doesn't look like an amount. How much did they pay? Example: 1500"; }, fix: amountOf, show: (v) => money(v) },
+        { key: 'method', type: 'choice', ask: () => 'How did they pay?',
+          choices: () => ['Cash', 'MTN MoMo', 'Airtel Money', 'Zamtel Kwacha', 'Bank transfer'].map((m) => ({ value: m, label: m })), show: (v) => v },
+        { key: 'date', type: 'date', ask: () => 'When did they pay?', max: () => iso(T()),
+          choices: () => [{ value: iso(T()), label: 'Today' }, { value: daysAgo(1), label: 'Yesterday' }],
+          check: (v) => (!/^\d{4}-\d{2}-\d{2}$/.test(v) ? 'Please choose a date.' : v > iso(T()) ? "That date hasn't come yet. When did they pay?" : null), show: (v) => LH.fmtFormal(parse(v)) },
+        { key: 'ref', type: 'text', when: (a) => a.method !== 'Cash', optional: true, ask: (a) => `Do you have the ${a.method === 'Bank transfer' ? 'bank' : a.method} transaction ID? You can skip this.`, placeholder: 'e.g. CI261123.1847.B42289',
+          check: (v) => (String(v).length <= 60 ? null : 'That is too long for a transaction ID.'), show: (v) => v || 'Skipped' },
+      ],
+      summary: (a) => { const t = byId(state.tenants, a.tenant); return [['From', t.name, 'tenant'], ['Amount', money(a.amount), 'amount'], ['Paid by', a.method, 'method'], ['Date', LH.fmtFormal(parse(a.date)), 'date'], ...(a.method !== 'Cash' ? [['Transaction ID', a.ref || 'None', 'ref']] : [])]; },
+      save(a) {
+        const t = byId(state.tenants, a.tenant);
+        const p = addPayment({ tenantId: t.id, amount: a.amount, date: a.date, method: a.method, ref: (a.ref || '').trim(), by: 'landlord', byName: me().name, status: 'confirmed' });
+        const x = acct(t);
+        return { text: `Done. ${money(a.amount)} from ${t.name} is recorded. Receipt ${p.receipt}. ${x.balance > 0 ? `${first(t.name)} still owes ${money(x.balance)}.` : x.balance < 0 ? `${first(t.name)} has paid ${money(-x.balance)} ahead.` : `${first(t.name)}'s rent is fully paid.`}`,
+          after: [{ label: `Send ${first(t.name)} the receipt on WhatsApp`, main: true, href: LH.waLink(t.phone, receiptMessage(t, p)) }, { label: 'Record another payment', run: () => startHelper('payment') }, { label: 'Open the receipt', run: () => receiptSheet(p.id) }] };
+      },
+      form: (pre) => recordPaymentSheet(pre && pre.tenant),
+    },
+
+    /* ---- Send reminders ---- */
+    remind: {
+      title: 'Send reminders',
+      start: () => (owingTenants().length ? null : { text: 'Good news: nobody owes rent right now, so there is nobody to remind.', after: [{ label: 'Back to Home', main: true, run: () => go('home') }] }),
+      intro: "Let's send rent reminders. Each tenant gets a polite message in their own language with their own amount.",
+      steps: [
+        { key: 'who', type: 'choice', ask: () => 'Who do you want to remind?',
+          choices: () => { const late = lateTenants(), owe = owingTenants(), out = []; if (late.length) out.push({ value: 'late', label: `Everyone who is late (${late.length})`, sub: money(sum(late, (t) => acct(t).balance)) }); if (owe.length !== late.length) out.push({ value: 'owing', label: `Everyone who owes (${owe.length})`, sub: money(sum(owe, (t) => acct(t).balance)) }); out.push({ value: 'one', label: 'Choose one tenant' }); return out; },
+          show: (v) => ({ late: 'Everyone who is late', owing: 'Everyone who owes', one: 'One tenant' }[v]), clears: ['tenant'] },
+        { key: 'tenant', type: 'choice', when: (a) => a.who === 'one', ask: () => 'Which tenant? Tap their name, or type it.', allowText: 'Type a name',
+          choices: () => owingTenants().slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: `owes ${money(acct(t).balance)}` })),
+          match: (v) => { const words = String(v).toLowerCase().split(/\s+/).filter(Boolean); return activeTenants().filter((t) => words.every((w) => t.name.toLowerCase().includes(w))); },
+          show: (v) => byId(state.tenants, v).name },
+      ],
+      list: (a) => (a.who === 'late' ? lateTenants() : a.who === 'owing' ? owingTenants() : [byId(state.tenants, a.tenant)]),
+      summary(a) { const ts = this.list(a); return [['Reminders for', ts.length === 1 ? ts[0].name : `${ts.length} tenants`, 'who'], ['Owed in total', money(sum(ts, (t) => Math.max(0, acct(t).balance))), null], ['Sent by', 'You, on WhatsApp or SMS', null]]; },
+      confirmWord: 'Yes, open the reminders',
+      save(a) {
+        const ts = this.list(a);
+        setTimeout(() => remindSheet(ts.map((t) => t.id)), 50);
+        return { text: `The reminders are open. Tap WhatsApp or SMS for each one to send it.`, after: [{ label: 'Back to Home', run: () => go('home') }] };
+      },
+      form: () => remindSheet(owingTenants().map((t) => t.id)),
+    },
+  };
+  const byUnit = (id) => byId(state.units, id);
+  const helperSpaceWord = (p) => (p.kind === 'shops' ? 'shop' : p.kind === 'boarding' ? 'room or bed space' : 'flat or house');
+
+  let helper = null;
+  function newHelper(id, preset) {
+    const H = HELPERS[id];
+    helper = { id, ans: { ...(preset || {}) }, preset: preset || {}, log: [], hist: [], step: null, phase: 'ask', after: [], err: '' };
+    helper.log.push({ hub: true, text: H.intro });
+    const stop = H.start && H.start();
+    if (stop) { helper.log = [{ hub: true, text: stop.text }]; helper.phase = 'done'; helper.after = stop.after || []; return; }
+    advanceHelper();
+  }
+  function startHelper(id, preset) {
+    newHelper(id, preset);
+    if (route()[0] === 'helper' && route()[1] === id) render(); else go('helper/' + id);
+  }
+  // Moves to the next question that still needs an answer (filling in any that answer themselves).
+  function advanceHelper() {
+    const H = HELPERS[helper.id], a = helper.ans;
+    for (const s of H.steps) {
+      if (s.when && !s.when(a)) continue;
+      if (a[s.key] !== undefined) continue;
+      if (s.auto) { const v = s.auto(a); if (v !== undefined) { a[s.key] = v; helper.log.push({ hub: true, text: s.autoSay(a) }); continue; } }
+      helper.step = s; helper.phase = 'ask';
+      helper.log.push({ hub: true, text: s.ask(a) });
+      helper.hist.push({ key: s.key, logAt: helper.log.length });
+      return;
+    }
+    helper.step = null; helper.phase = 'summary';
+    helper.log.push({ hub: true, text: 'Perfect. Here is what I have:', summary: true });
+  }
+  function answerHelper(value, label) {
+    const s = helper.step; if (!s || helper.phase !== 'ask') return;
+    let v = typeof value === 'string' ? value.trim() : value;
+    if (v === '' && s.optional) { helper.ans[s.key] = ''; helper.log.push({ me: true, text: 'Skip' }); helper.err = ''; advanceHelper(); return renderHelper(); }
+    if (s.match && typeof v === 'string' && !byId(state.tenants, v)) {
+      const hits = s.match(v);
+      helper.log.push({ me: true, text: v });
+      if (hits.length === 1) v = hits[0].id;
+      else { helper.err = hits.length ? `More than one tenant matches "${v}". Tap the right one.` : `I can't find a tenant called "${v}". Check the spelling, or tap their name.`; helper.matches = hits.map((t) => t.id); return renderHelper(); }
+    } else helper.log.push({ me: true, text: label || (s.show ? s.show(s.fix ? s.fix(v) : v) : String(v)) });
+    const problem = s.check && s.check(v, helper.ans);
+    if (problem) { helper.err = problem; return renderHelper(); }
+    helper.err = ''; helper.matches = null;
+    helper.ans[s.key] = s.fix ? s.fix(v) : v;
+    (s.clears || []).forEach((k) => delete helper.ans[k]);
+    advanceHelper();
+    renderHelper();
+  }
+  const helperCanGoBack = () => helper && (helper.phase === 'summary' ? helper.hist.length >= 1 : helper.phase === 'ask' && helper.hist.length >= 2);
+  // Back: forget the last answer and ask that question again.
+  function helperBack() {
+    if (helper.phase === 'done') return;
+    if (helper.phase === 'ask' && helper.hist.length) helper.hist.pop(); // the question on screen now
+    const h = helper.hist.pop();
+    if (!h) return;
+    const H = HELPERS[helper.id], idx = H.steps.findIndex((s) => s.key === h.key);
+    H.steps.slice(idx).forEach((s) => { if (!(s.key in helper.preset)) delete helper.ans[s.key]; });
+    helper.log.length = h.logAt - 1; helper.err = ''; helper.matches = null;
+    advanceHelper(); renderHelper();
+  }
+  function helperChange(key) {
+    const H = HELPERS[helper.id], s = H.steps.find((x) => x.key === key); if (!s) return;
+    delete helper.ans[key]; (s.clears || []).forEach((k) => delete helper.ans[k]);
+    helper.log.push({ me: true, text: 'Change something' });
+    advanceHelper(); renderHelper();
+  }
+  function saveHelper() {
+    const H = HELPERS[helper.id];
+    helper.log.push({ me: true, text: 'Yes' });
+    try {
+      const res = H.save(helper.ans);
+      helper.log.push({ hub: true, text: res.text }); helper.after = res.after || []; helper.phase = 'done';
+    } catch (e) { helper.log.push({ hub: true, text: e.message || 'That could not be saved.' }); helper.phase = 'summary'; }
+    renderHelper();
+  }
+
+  function helperHTML() {
+    const H = HELPERS[helper.id], a = helper.ans;
+    const lines = helper.log.map((m) => {
+      if (m.me) return `<div class="bubble mine">${esc(m.text)}</div>`;
+      const sumRows = m.summary ? `<div class="helper-summary">${H.summary(a).map(([k, v]) => `<div class="helper-row"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('')}</div><div class="helper-q">Is this correct?</div>` : '';
+      return `<div class="bubble theirs"><span class="helper-hub" aria-hidden="true">Hub</span>${esc(m.text)}${sumRows}</div>`;
+    });
+    if (helper.err) lines.push(`<div class="bubble theirs helper-err" role="alert"><span class="helper-hub" aria-hidden="true">Hub</span>${esc(helper.err)}</div>`);
+    return `<div class="thread">${lines.join('')}</div>`;
+  }
+  function helperInputHTML() {
+    const H = HELPERS[helper.id], a = helper.ans, s = helper.step;
+    const big = (attrs, label, sub, main) => `<button class="helper-choice${main ? ' main' : ''}" ${attrs}><span>${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
+    if (helper.phase === 'done') {
+      return `<div class="helper-choices">${helper.after.map((x, i) => x.href ? `<a class="helper-choice${x.main ? ' main' : ''}" href="${x.href}" target="_blank" rel="noopener"><span>${esc(x.label)}</span></a>` : big(`data-action="helperAfter" data-i="${i}"`, x.label, '', x.main)).join('')}${big('data-action="helperClose"', 'Done', '')}</div>`;
+    }
+    if (helper.phase === 'summary') {
+      const rows = H.summary(a).filter((r) => r[2]);
+      return `<div class="helper-choices">${big('data-action="helperSave"', H.confirmWord || 'Yes, save', '', true)}
+        <details class="helper-change"><summary class="helper-choice"><span>No, change something</span></summary>
+        <div class="helper-choices">${rows.map(([k, v, key]) => big(`data-action="helperChange" data-k="${key}"`, `Change ${k.toLowerCase()}`, v)).join('')}</div></details></div>`;
+    }
+    if (!s) return '';
+    const choices = helper.matches ? helper.matches.map((id) => ({ value: id, label: byId(state.tenants, id).name, sub: unitOf(byId(state.tenants, id)).label })) : (s.choices ? s.choices(a) : []);
+    const picks = choices.map((c, i) => big(`data-action="helperPick" data-i="${i}"`, c.label, c.sub, false)).join('');
+    helper.choiceValues = choices.map((c) => c.value);
+    const typed = s.type !== 'choice' || s.allowText;
+    const kind = s.type === 'number' ? 'type="text" inputmode="decimal"' : s.type === 'phone' ? 'type="tel" inputmode="tel"' : s.type === 'date' ? `type="date"${s.max ? ` max="${s.max(a)}"` : ''}` : 'type="text" autocapitalize="words"';
+    const ph = s.type === 'date' ? '' : `placeholder="${esc(s.placeholder || s.allowText || 'Type your answer')}"`;
+    return `${picks ? `<div class="helper-choices">${picks}</div>` : ''}
+      ${typed ? `<form class="helper-type" data-form="helperAnswer" autocomplete="off">${s.type === 'date' && picks ? '<label class="small muted" for="helper-in">Or choose a date</label>' : ''}
+        <div class="helper-type-row"><input id="helper-in" class="input" name="v" ${kind} ${ph} aria-label="${esc(s.ask(a))}" ${s.type === 'date' ? '' : 'maxlength="60"'}>
+        <button class="btn primary" type="submit">Next</button></div></form>` : ''}
+      ${s.optional ? `<button class="btn ghost block mt-s" data-action="helperSkip">Skip</button>` : ''}`;
+  }
+  function renderHelper() {
+    const box = document.getElementById('helper-log'), inp = document.getElementById('helper-input');
+    if (!box || !inp) return render();
+    box.innerHTML = helperHTML(); inp.innerHTML = helperInputHTML();
+    const back = document.getElementById('helper-back'); if (back) back.hidden = !helperCanGoBack();
+    const field = document.getElementById('helper-in');
+    if (field && matchMedia('(min-width: 700px)').matches) field.focus();
+    const last = box.querySelector('.bubble:last-child'); if (last) last.scrollIntoView({ block: 'nearest' });
+    inp.scrollIntoView({ block: 'nearest' });
+  }
+  L.helper = function (id) {
+    if (!HELPERS[id]) id = 'tenant';
+    if (!helper || helper.id !== id) newHelper(id);
+    const H = HELPERS[id];
+    return `${head(H.title, { back: 'home', sub: 'One question at a time', action: `<button class="btn sm" id="helper-back" data-action="helperBack" ${helperCanGoBack() ? '' : 'hidden'}>${icon('back', 'sm')}Back</button>` })}
+      <div id="helper-log" class="helper-log">${helperHTML()}</div>
+      <div id="helper-input" class="helper-input">${helperInputHTML()}</div>
+      ${H.form ? `<div class="helper-form-link"><button class="btn ghost sm" data-action="helperForm">Prefer a form? Fill in the form instead</button></div>` : ''}`;
+  };
+
   /* ---------- Rent reminders for the landlord (Android app) ----------
      The phone shows a notification 3 days before rent is due, on the due day and 3 days late (and
      weekly after that, if chosen) for tenants who still owe it. Tapping it opens the reminder to send,
@@ -2721,7 +2992,7 @@ We never sell your data or use it for adverts.</div>
       el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
       el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
     },
-    recordPayment: (d) => recordPaymentSheet(d.id),
+    recordPayment: (d) => { if (session.role !== 'landlord') return recordPaymentSheet(d.id); startHelper('payment', d.id && byId(state.tenants, d.id) ? { tenant: d.id } : {}); },
     receipt: (d) => receiptSheet(d.id),
     remind: (d) => remindSheet([d.id]),
     remindAll: () => remindSheet(activeTenants().filter((t) => { const a = acct(t); return a.status === 'overdue' || (a.status === 'partial' && a.daysLate > 0); }).map((t) => t.id)),
@@ -2794,7 +3065,7 @@ We never sell your data or use it for adverts.</div>
         save(); render(); toast(`${p.name} is back`);
       });
     },
-    addTenant: (d) => addTenantSheet(d.unit),
+    addTenant: (d) => { if (session.role !== 'landlord') return addTenantSheet(d.unit); const u = d.unit && byId(state.units, d.unit); startHelper('tenant', u && !tenantIn(u) ? { property: u.propertyId, space: u.id } : {}); },
     moveTenant: (d) => moveSheet(d.id),
     bringBack: (d) => {
       const t = byId(state.tenants, d.id); if (!t) return;
@@ -2881,6 +3152,15 @@ We never sell your data or use it for adverts.</div>
     },
     toggleReminder: (d, el) => { reminderSettings()[d.k] = el.checked; save(); scheduleRentNotes(true); toast(el.checked ? 'Reminder turned on' : 'Reminder turned off'); },
     rentNotesOn: () => turnOnRentNotes(),
+    helper: (d) => startHelper(d.flow),
+    helperPick: (d, el) => { const v = helper && helper.choiceValues ? helper.choiceValues[Number(d.i)] : undefined; if (v !== undefined) answerHelper(v, el.querySelector('span') ? el.querySelector('span').textContent : undefined); },
+    helperSkip: () => answerHelper(''),
+    helperBack: () => helperBack(),
+    helperChange: (d) => helperChange(d.k),
+    helperSave: () => saveHelper(),
+    helperAfter: (d) => { const x = helper && helper.after[Number(d.i)]; if (x && x.run) x.run(); },
+    helperClose: () => go('home'),
+    helperForm: () => { const H = helper && HELPERS[helper.id]; if (H && H.form) H.form(helper.preset); },
     rentNotesOff: () => { lsSet(RENT_NOTES, null); scheduleRentNotes(true); render(); toast('Rent reminders are off on this phone'); },
     exportCsv: () => {
       const y = String(T().getFullYear());
@@ -3308,6 +3588,7 @@ We never sell your data or use it for adverts.</div>
       save(); closeSheet(); go('notices'); render();
       toast(`Sent to ${count} tenant${count === 1 ? '' : 's'}`);
     },
+    helperAnswer: (f) => answerHelper(String(f.get('v') || '')),
     addTenant: (f) => {
       const returning = f.get('who') === 'returning';
       const phone = returning ? '' : LH.cleanPhone(f.get('phone'));

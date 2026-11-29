@@ -960,3 +960,35 @@ body.loading-data::before {
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
   animation: lh-spin 0.7s linear infinite;
 }
+
+/* ---------- Step-by-step helper (Add tenant, Record payment, Send reminders) ----------
+   A chat: the app's question on the left, the landlord's answer on the right, then big buttons to
+   tap (or a box to type in) for the next answer. */
+.helper-log .thread { gap: 10px; }
+.helper-log .bubble { font-size: calc(15.5px * var(--ts)); line-height: 1.45; max-width: 92%; }
+.helper-hub { display: block; font-size: calc(11px * var(--ts)); font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+.helper-err { background: var(--partial-bg); border-color: transparent; }
+.helper-summary { margin: 10px 0 6px; border-top: 1px solid var(--line); }
+.helper-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.helper-row span { color: var(--muted); flex: none; }
+.helper-row strong { text-align: right; font-weight: 650; }
+.helper-q { font-weight: 650; margin-top: 6px; }
+.helper-input { margin-top: 16px; padding-bottom: 8px; }
+.helper-choices { display: grid; gap: 8px; }
+.helper-choice {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
+  padding: 12px 16px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--surface); color: var(--text);
+  font: 600 calc(16px * var(--ts))/1.25 var(--font); text-align: left; cursor: pointer; text-decoration: none; list-style: none;
+}
+.helper-choice::-webkit-details-marker { display: none; }
+.helper-choice small { color: var(--muted); font-weight: 500; font-size: calc(13.5px * var(--ts)); text-align: right; }
+.helper-choice:hover, .helper-choice:focus-visible { border-color: var(--accent); }
+.helper-choice.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+.helper-choice.main small { color: rgba(255, 255, 255, 0.85); }
+.helper-change[open] > summary { border-color: var(--accent); }
+.helper-change > .helper-choices { margin-top: 8px; }
+.helper-type { margin-top: 10px; }
+.helper-type-row { display: flex; gap: 8px; }
+.helper-type-row .input { flex: 1; min-height: 52px; font-size: calc(16px * var(--ts)); }
+.helper-type-row .btn { flex: none; min-height: 52px; padding: 0 18px; }
+.helper-form-link { margin-top: 18px; text-align: center; }
