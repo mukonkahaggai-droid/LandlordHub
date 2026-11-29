@@ -12,6 +12,9 @@
   var C = window.Capacitor;
   if (!C || typeof C.isNativePlatform !== 'function' || !C.isNativePlatform()) return;
   var Sms = C.registerPlugin('SmsReader');
+  // Speaking answers to the step-by-step helper. Recognised on the phone itself (VoicePlugin.java);
+  // available() is false on phones that can't do that, and then no microphone is shown.
+  var Voice = C.registerPlugin('Voice');
   // Rent reminders for the landlord: notifications the phone shows by itself on the chosen days,
   // even when the app is closed or offline (Capacitor's Local Notifications plugin).
   var Ln = C.registerPlugin('LocalNotifications');
@@ -46,6 +49,11 @@
     enable: function () { return Sms.requestPermission(); },
     pending: function () { return Sms.getPending().then(function (r) { return r.messages || []; }); },
     onMessage: function (fn) { return Sms.addListener('smsReceived', fn); },
+    voice: {
+      available: function () { return Voice.available().then(function (r) { return !!r.available; }).catch(function () { return false; }); },
+      listen: function () { return Voice.listen().then(function (r) { return r.text || ''; }); },
+      stop: function () { return Voice.stop().catch(function () {}); },
+    },
     notify: notify,
   };
 })();

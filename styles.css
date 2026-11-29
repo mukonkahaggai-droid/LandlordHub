@@ -992,3 +992,11 @@ body.loading-data::before {
 .helper-type-row .input { flex: 1; min-height: 52px; font-size: calc(16px * var(--ts)); }
 .helper-type-row .btn { flex: none; min-height: 52px; padding: 0 18px; }
 .helper-form-link { margin-top: 18px; text-align: center; }
+.helper-start { display: flex; align-items: center; gap: 12px; width: 100%; margin: 0 0 14px; padding: 14px 16px; border-radius: 16px; border: 1.5px solid var(--accent); background: var(--accent-soft); color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.helper-start .grow { display: flex; flex-direction: column; gap: 2px; }
+.helper-start strong { font-size: calc(16.5px * var(--ts)); font-weight: 700; }
+.helper-start .grow span { color: var(--muted); font-size: calc(13.5px * var(--ts)); }
+.helper-start .at-icon { flex: none; }
+.helper-start .chev { color: var(--accent); }
+.helper-mic { flex: none; width: 52px; min-height: 52px; padding: 0; justify-content: center; }
+.helper-mic.on, .helper-say.on { background: var(--accent); border-color: var(--accent); color: #fff; animation: lh-breathe 1.2s ease-in-out infinite; }

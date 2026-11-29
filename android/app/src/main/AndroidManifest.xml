@@ -61,6 +61,14 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Speaking answers to the step-by-step helper. Asked for only when the microphone is first tapped;
+         speech is recognised on the phone itself (VoicePlugin). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
     <!-- Rent reminders come around 9:00; exact alarms (for alarm clocks) are not needed. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
     <!-- Phones without a SIM (tablets) can still install the app -->

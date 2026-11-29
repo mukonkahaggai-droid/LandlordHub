@@ -189,6 +189,7 @@
     link: '<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>',
     copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>',
     edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',
     phone: '<path d="M5.2 4h3.3l1.6 4-2.1 1.3a10.8 10.8 0 0 0 6.7 6.7l1.3-2.1 4 1.6v3.3a1.6 1.6 0 0 1-1.7 1.6C10.6 19.9 4.1 13.4 3.6 5.7A1.6 1.6 0 0 1 5.2 4z"/>',
     chat: '<path d="M4.5 19.5 6 15.6A7.8 7.8 0 1 1 9 18.6z"/>',
     sms: '<rect x="3.5" y="5" width="17" height="12" rx="2"/><path d="M8 21l3-4"/><path d="M8 10h8M8 13h5"/>',
@@ -784,6 +785,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     };
     const chips = [['all', 'All'], ['late', 'Late'], ['partial', 'Part paid'], ['due', 'Due soon'], ['paid', 'Paid'], ['past', 'Past']];
     return `${head('Tenants', { sub: `${all.length} tenants across ${liveProps().length} properties`, action: `<button class="icon-btn" data-action="addTenant" aria-label="Add tenant">${icon('plus')}</button>` })}
+      ${helperStart('tenant', 'user', 'Add a tenant', 'I will ask you one question at a time')}
       <div class="search"><label class="sr" for="tq">Search tenants</label>${icon('search', 'sm')}<input id="tq" class="input" type="search" placeholder="Search by name, phone or house" value="${esc(ui.tenantQuery)}" data-input="tenantSearch" autocomplete="off"></div>
       <div class="chips mt" role="tablist">${chips.map(([k, l]) => `<button class="chip${ui.tenantFilter === k ? ' active' : ''}" data-action="tenantFilter" data-f="${k}" role="tab" aria-selected="${ui.tenantFilter === k}">${l}<span class="count">${groups[k].length}</span></button>`).join('')}</div>
       <div class="list mt" id="tenant-list">${tenantListHTML(groups[ui.tenantFilter])}</div>`;
@@ -900,6 +902,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const shown = ui.propFilter === 'all' ? props : props.filter((p) => propGroup(p) === ui.propFilter);
     const emptyText = { all: 'No properties yet. Tap + to add your first one.', boarding: 'No boarding houses yet.', homes: 'No houses or flats yet.', shops: 'No shops yet. Tap + and choose “Shops” to add them.' }[ui.propFilter];
     return `${head('Properties', { sub: `${liveUnits.length} places to rent · ${liveUnits.filter((u) => tenantIn(u)).length} rented out`, action: `<button class="icon-btn" data-action="addProperty" aria-label="Add property">${icon('plus')}</button>` })}
+      ${helperStart('property', 'building', 'Add a property', 'I will ask you one question at a time')}
       <div class="chips" role="tablist" aria-label="Show">${chips.map(([k, l]) => `<button class="chip${ui.propFilter === k ? ' active' : ''}" data-action="propFilter" data-f="${k}" role="tab" aria-selected="${ui.propFilter === k}">${l}<span class="count">${count(k)}</span></button>`).join('')}</div>
       <div class="stack mt">${shown.length ? '' : `<div class="empty">${emptyText}</div>`}${shown.map((p) => {
         const units = state.units.filter((u) => u.propertyId === p.id);
@@ -1201,52 +1204,52 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const HELPERS = {
     /* ---- Add a new tenant ---- */
     tenant: {
-      title: 'Add a new tenant',
+      title: 'Add a tenant',
       start: () => (propsWithSpace().length ? null : {
-        text: liveProps().length ? 'All your houses and rooms have tenants right now. Add a property or more rooms first, then come back.' : "You haven't added a property yet. Add your first property, then come back to add tenants.",
-        after: [{ label: 'Go to my properties', run: () => go('properties') }],
+        text: liveProps().length ? 'All your houses and rooms have tenants now. Add a property or more rooms first.' : 'You have no property yet. Add your property first, then add tenants.',
+        after: [{ label: 'Add a property', main: true, run: () => startHelper('property') }],
       }),
-      intro: "Okay, let's add your new tenant. I will ask you one question at a time.",
+      intro: "Let's add your tenant. I will ask one question at a time.",
       steps: [
-        { key: 'first', type: 'text', ask: () => "What is the tenant's first name?", placeholder: 'e.g. John',
-          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Please type just the first name, using letters. Example: John'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
-        { key: 'last', type: 'text', ask: (a) => `Good. What is ${a.first}'s surname?`, placeholder: 'e.g. Banda',
-          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Please type the surname, using letters. Example: Banda'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
-        { key: 'phone', type: 'phone', ask: (a) => `What is ${a.first}'s phone number? When rent comes from this number by MoMo or Airtel, it is recorded for ${a.first} by itself, and receipts go to it.`, placeholder: 'e.g. 0977 123 456',
-          check: (v) => { const p = LH.cleanPhone(v); if (p.length !== 10 || !LH.network(p)) return "That doesn't look like a Zambian phone number. Please type all 10 digits. Example: 0977 123 456"; const other = activeTenants().find((t) => LH.cleanPhone(t.phone) === p); return other ? `${other.name} already uses that number. Please check it.` : null; },
+        { key: 'first', type: 'text', ask: () => 'What is the first name?', placeholder: 'e.g. John',
+          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Type only the first name, in letters. Example: John'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
+        { key: 'last', type: 'text', ask: (a) => `What is ${a.first}'s last name?`, placeholder: 'e.g. Banda',
+          check: (v) => (/^[A-Za-z][A-Za-z' -]{0,39}$/.test(v) ? null : 'Type only the last name, in letters. Example: Banda'), fix: (v) => v.charAt(0).toUpperCase() + v.slice(1) },
+        { key: 'phone', type: 'phone', ask: (a) => `What is ${a.first}'s phone line? The number ${a.first} pays rent from.`, placeholder: 'e.g. 0977 123 456',
+          check: (v) => { const p = LH.cleanPhone(v); if (p.length !== 10 || !LH.network(p)) return 'That is not a full phone number. Type all 10 numbers. Example: 0977 123 456'; const other = activeTenants().find((t) => LH.cleanPhone(t.phone) === p || (t.lines || []).includes(p)); return other ? `${other.name} already has this line. Check the number.` : null; },
           fix: (v) => LH.cleanPhone(v), show: (v) => LH.prettyPhone(v) },
-        { key: 'property', type: 'choice', ask: (a) => `Good. Which property is ${a.first} moving into?`,
-          auto: () => (propsWithSpace().length === 1 ? propsWithSpace()[0].id : undefined), autoSay: (a) => `${a.first} is moving into ${byId(state.properties, a.property).name}, your property with free space.`,
+        { key: 'momoName', type: 'text', ask: (a) => `When ${a.first} sends money from this line, what name does the message show? It is the name the line is registered in.`, placeholder: 'e.g. JOHN BANDA',
+          choices: (a) => [{ value: `${a.first} ${a.last}`.toUpperCase(), label: `${a.first} ${a.last}`, sub: 'the same name' }],
+          check: (v) => (/^[A-Za-z][A-Za-z' .-]{1,59}$/.test(v) ? null : 'Type the name as it shows on the money message. Example: JOHN BANDA'), fix: (v) => v.replace(/\s+/g, ' ').trim().toUpperCase() },
+        { key: 'property', type: 'choice', ask: (a) => `Which property will ${a.first} live in?`,
+          auto: () => (propsWithSpace().length === 1 ? propsWithSpace()[0].id : undefined), autoSay: (a) => `${a.first} goes to ${byId(state.properties, a.property).name}. It is your only property with space.`,
           choices: () => propsWithSpace().map((p) => ({ value: p.id, label: p.name, sub: `${freeSpaces(p.id).length} free` })), show: (v) => byId(state.properties, v).name, clears: ['space', 'rentOk', 'rent'] },
         { key: 'space', type: 'choice', ask: (a) => `Which ${helperSpaceWord(byId(state.properties, a.property))} will ${a.first} rent?`,
-          auto: (a) => (freeSpaces(a.property).length === 1 ? freeSpaces(a.property)[0].id : undefined), autoSay: (a) => `${byUnit(a.space).label} is the free one, so I've put ${a.first} there.`,
+          auto: (a) => (freeSpaces(a.property).length === 1 ? freeSpaces(a.property)[0].id : undefined), autoSay: (a) => `${byUnit(a.space).label} is the only free one, so ${a.first} goes there.`,
           choices: (a) => freeSpaces(a.property).map((u) => ({ value: u.id, label: u.label, sub: `${money(rateNow(u).rent)} a ${perLabel(u)}` })), show: (v) => byUnit(v).label, clears: ['rentOk', 'rent'] },
-        { key: 'rentOk', type: 'choice', ask: (a) => { const u = byUnit(a.space); return `The rent for ${u.label} is ${money(rateNow(u).rent)} a ${perLabel(u)}. Is that what ${a.first} will pay?`; },
+        { key: 'rentOk', type: 'choice', ask: (a) => { const u = byUnit(a.space); return `The rent for ${u.label} is ${money(rateNow(u).rent)} a ${perLabel(u)}. Will ${a.first} pay this?`; },
           choices: (a) => [{ value: 'yes', label: `Yes, ${money(rateNow(byUnit(a.space)).rent)}` }, { value: 'no', label: 'No, a different amount' }], show: (v) => (v === 'yes' ? 'Yes' : 'A different amount'), clears: ['rent'] },
-        { key: 'rent', type: 'number', when: (a) => a.rentOk === 'no', ask: (a) => `How much rent will ${a.first} pay a ${perLabel(byUnit(a.space))}?`, placeholder: 'e.g. 1500',
-          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : "That doesn't look like an amount. How much rent? Example: 1500"; }, fix: amountOf, show: (v) => money(v) },
-        { key: 'dueDay', type: 'choice', ask: (a) => (byUnit(a.space).period === 'term' ? `On which day does ${a.first} pay rent, at the start of each term?` : `On which day of the month does ${a.first} pay rent?`), allowText: 'Another day (1 to 31)',
+        { key: 'rent', type: 'number', when: (a) => a.rentOk === 'no', ask: (a) => `How much will ${a.first} pay a ${perLabel(byUnit(a.space))}?`, placeholder: 'e.g. 1500',
+          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : 'That is not an amount. Type the rent in numbers. Example: 1500'; }, fix: amountOf, show: (v) => money(v) },
+        { key: 'dueDay', type: 'choice', ask: (a) => (byUnit(a.space).period === 'term' ? `On which date does ${a.first} pay, when a term starts?` : `On which date of the month does ${a.first} pay?`), allowText: 'Another date (1 to 31)',
           choices: () => [1, 5, 10, 15, 25, 30].map((d) => ({ value: d, label: ordinal(d) })),
-          check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 31 ? null : 'Please give a day from 1 to 31. Example: 30'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => `The ${ordinal(v)}` },
+          check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 31 ? null : 'Type a date from 1 to 31. Example: 30'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => `The ${ordinal(v)}` },
         { key: 'since', type: 'date', ask: (a) => `When does ${a.first} move in?`,
           choices: () => { const t = T(), next1 = iso(new Date(t.getFullYear(), t.getMonth() + 1, 1)); return [{ value: iso(t), label: 'Today' }, { value: next1, label: `1 ${LH.fmtFormal(parse(next1)).split(' ').slice(1).join(' ')}` }]; },
-          check: (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'Please choose a date.'), show: (v) => LH.fmtFormal(parse(v)) },
-        { key: 'deposit', type: 'number', ask: (a) => `Did ${a.first} pay a deposit? Type the amount, or tap No deposit.`, placeholder: 'e.g. 1500',
-          choices: () => [{ value: 0, label: 'No deposit' }],
-          check: (v) => { const n = amountOf(v); return n >= 0 && n < 10000000 ? null : "That doesn't look like an amount. Example: 1500"; }, fix: amountOf, show: (v) => (v ? money(v) : 'No deposit') },
-        { key: 'lang', type: 'choice', ask: (a) => `Last question: which language should reminders to ${a.first} be in?`,
+          check: (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'Choose a date.'), show: (v) => LH.fmtFormal(parse(v)) },
+        { key: 'lang', type: 'choice', ask: (a) => `Last question. Which language should reminders to ${a.first} be in?`,
           choices: () => Object.entries(LH.LANGS).map(([k, v]) => ({ value: k, label: v })), show: (v) => LH.LANGS[v] },
       ],
       summary: (a) => { const u = byUnit(a.space), rent = a.rentOk === 'no' ? a.rent : rateNow(u).rent; return [
-        ['Name', `${a.first} ${a.last}`, 'first'], ['Phone', LH.prettyPhone(a.phone), 'phone'], ['House', `${u.label}, ${byId(state.properties, a.property).name}`, 'space'],
-        ['Rent', `${money(rent)} a ${perLabel(u)}`, 'rentOk'], ['Rent due', u.period === 'term' ? `The ${ordinal(a.dueDay)}, at the start of each term` : `The ${ordinal(a.dueDay)} of every month`, 'dueDay'], ['Moves in', LH.fmtFormal(parse(a.since)), 'since'],
-        ['Deposit', a.deposit ? money(a.deposit) : 'None', 'deposit'], ['Reminders in', LH.LANGS[a.lang], 'lang']]; },
+        ['Name', `${a.first} ${a.last}`, 'first'], ['Phone line', LH.prettyPhone(a.phone), 'phone'], ['Name on the line', a.momoName, 'momoName'], ['Lives in', `${u.label}, ${byId(state.properties, a.property).name}`, 'space'],
+        ['Rent', `${money(rent)} a ${perLabel(u)}`, 'rentOk'], ['Pays on', u.period === 'term' ? `The ${ordinal(a.dueDay)}, when a term starts` : `The ${ordinal(a.dueDay)} of every month`, 'dueDay'], ['Moves in', LH.fmtFormal(parse(a.since)), 'since'],
+        ['Reminders in', LH.LANGS[a.lang], 'lang']]; },
       save(a) {
         const u = byUnit(a.space);
-        if (!u || tenantIn(u)) throw new Error(`${u ? u.label : 'That space'} was just taken. Please choose another.`);
-        const t = { id: LH.uid('t'), name: `${a.first} ${a.last}`, phone: a.phone, lines: [], lang: a.lang };
+        if (!u || tenantIn(u)) throw new Error(`${u ? u.label : 'That place'} was just taken. Choose another one.`);
+        const t = { id: LH.uid('t'), name: `${a.first} ${a.last}`, phone: a.phone, lines: [], momoName: a.momoName, lang: a.lang };
         state.tenants.push(t);
-        LH.startTenancy(state, t, u.id, a.since, { dueDay: a.dueDay, every: Math.max(1, Number(u.every) || 1), deposit: a.deposit || 0 });
+        LH.startTenancy(state, t, u.id, a.since, { dueDay: a.dueDay, every: Math.max(1, Number(u.every) || 1), deposit: 0 });
         // The rent the landlord gave counts from the start of the tenant's first rent period (every period
         // uses the rent in force on its first day), unless someone else rented this space in that period.
         let rentNote = '';
@@ -1264,7 +1267,62 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         return { text: `Done. ${t.name} is added to ${u.label}.${rentNote} Do you want to send ${a.first} a welcome message with the link to the app?`,
           after: [{ label: `Yes, send ${a.first} a welcome message`, main: true, run: () => inviteSheet(t.id, true) }, { label: `Open ${a.first}'s page`, run: () => go('tenant/' + t.id) }, { label: 'Add another tenant', run: () => startHelper('tenant') }] };
       },
-      form: (pre) => addTenantSheet(pre && pre.unit),
+      form: (pre) => addTenantSheet(pre && pre.space),
+    },
+
+    /* ---- Add a new property ---- */
+    property: {
+      title: 'Add a property',
+      intro: "Let's add your property. I will ask one question at a time.",
+      steps: [
+        { key: 'kind', type: 'choice', ask: () => 'What kind of property is it?',
+          choices: () => [{ value: 'flats', label: 'Flats or houses' }, { value: 'boarding', label: 'Boarding house', sub: 'rooms shared by students' }, { value: 'shops', label: 'Shops' }],
+          show: (v) => ({ flats: 'Flats or houses', boarding: 'Boarding house', shops: 'Shops' }[v]), clears: ['count', 'beds', 'same', 'rent', 'rents', 'every'] },
+        { key: 'name', type: 'text', ask: () => 'What is the name of the property?', placeholder: 'e.g. Chelstone Flats',
+          check: (v) => (v.length >= 2 && v.length <= 60 ? (liveProps().some((p) => p.name.toLowerCase() === v.toLowerCase()) ? 'You already have a property with this name. Type another name.' : null) : 'Type a name for the property. Example: Chelstone Flats') },
+        { key: 'area', type: 'text', ask: (a) => `Where is ${a.name}?`, placeholder: 'e.g. Chelstone, Lusaka',
+          check: (v) => (v.length >= 2 && v.length <= 80 ? null : 'Type the area and town. Example: Chelstone, Lusaka') },
+        { key: 'count', type: 'number', ask: (a) => (a.kind === 'boarding' ? `How many rooms does ${a.name} have?` : a.kind === 'shops' ? `How many shops are there?` : `How many flats or houses are there?`), placeholder: 'e.g. 4',
+          choices: () => [1, 2, 3, 4, 6, 8].map((n) => ({ value: n, label: String(n) })),
+          check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 60 ? null : 'Type a number from 1 to 60. Example: 4'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => String(v), clears: ['rents'] },
+        { key: 'beds', type: 'number', when: (a) => a.kind === 'boarding', ask: () => 'How many students share one room?', placeholder: 'e.g. 2',
+          choices: () => [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) })),
+          check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 20 ? null : 'Type a number from 1 to 20. Example: 2'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => String(v) },
+        { key: 'same', type: 'choice', when: (a) => a.count > 1, ask: (a) => (a.kind === 'boarding' ? 'Do all the students pay the same rent?' : a.kind === 'shops' ? 'Do all the shops pay the same rent?' : 'Do all the flats or houses pay the same rent?'),
+          choices: () => [{ value: 'yes', label: 'Yes, the same' }, { value: 'no', label: 'No, it is different' }], show: (v) => (v === 'yes' ? 'Yes, the same' : 'No, it is different'), clears: ['rent', 'rents'] },
+        { key: 'rent', type: 'number', when: (a) => a.count === 1 || a.same === 'yes', ask: (a) => (a.kind === 'boarding' ? 'How much does each student pay for one term?' : a.count === 1 ? `How much is the rent for one month?` : `How much is the rent for each one, for one month?`), placeholder: 'e.g. 1500',
+          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : 'That is not an amount. Type the rent in numbers. Example: 1500'; }, fix: amountOf, show: (v) => money(v) },
+        { key: 'rents', type: 'number', when: (a) => a.count > 1 && a.same === 'no', multi: (a) => a.count,
+          ask: (a) => { const i = (a.rents || []).length; return `How much rent for ${roomWord({ kind: a.kind })} ${i + 1}${a.kind === 'boarding' ? ', for each student for one term' : ', for one month'}?`; }, placeholder: 'e.g. 1500',
+          check: (v) => { const n = amountOf(v); return n > 0 && n < 10000000 ? null : 'That is not an amount. Type the rent in numbers. Example: 1500'; }, fix: amountOf, show: (v) => money(v) },
+        { key: 'every', type: 'choice', when: (a) => a.kind !== 'boarding', ask: () => 'How often do tenants pay rent?',
+          choices: () => [{ value: 1, label: 'Every month' }, { value: 3, label: 'Every 3 months' }, { value: 6, label: 'Every 6 months' }, { value: 12, label: 'Once a year' }],
+          show: (v) => ({ 1: 'Every month', 3: 'Every 3 months', 6: 'Every 6 months', 12: 'Once a year' }[v]) },
+      ],
+      rentsOf: (a) => (a.count === 1 || a.same === 'yes' ? Array.from({ length: a.count }, () => a.rent) : a.rents),
+      summary(a) {
+        const word = roomWord({ kind: a.kind }), rents = this.rentsOf(a);
+        const what = a.kind === 'boarding' ? `${a.count} room${a.count === 1 ? '' : 's'}, ${a.beds} student${a.beds === 1 ? '' : 's'} each (${a.count * a.beds} places)` : `${a.count} ${a.kind === 'shops' ? (a.count === 1 ? 'shop' : 'shops') : a.count === 1 ? 'flat or house' : 'flats or houses'}`;
+        const rentText = rents.every((r) => r === rents[0]) ? `${money(rents[0])} ${a.kind === 'boarding' ? 'per student, each term' : 'each, a month'}` : rents.map((r, i) => `${word} ${i + 1}: ${money(r)}`).join(', ');
+        return [['Kind', { flats: 'Flats or houses', boarding: 'Boarding house', shops: 'Shops' }[a.kind], 'kind'], ['Name', a.name, 'name'], ['Location', a.area, 'area'], ['Has', what, 'count'],
+          ['Rent', rentText, a.count > 1 ? 'same' : 'rent'], ...(a.kind !== 'boarding' ? [['Pays', { 1: 'Every month', 3: 'Every 3 months', 6: 'Every 6 months', 12: 'Once a year' }[a.every], 'every']] : [])];
+      },
+      save(a) {
+        const p = { id: LH.uid('P'), name: a.name, area: a.area, kind: a.kind };
+        state.properties.push(p);
+        const rents = this.rentsOf(a), flats = oneEach(p);
+        for (let i = 0; i < a.count; i++) {
+          const room = { id: LH.uid('rm'), propertyId: p.id, name: `${roomWord(p)} ${i + 1}` };
+          state.rooms.push(room);
+          addSpaces(room, p, flats ? 1 : a.beds, rents[i], 0, 1);
+          if (flats && a.every > 1) unitsIn(room).forEach((u) => { u.every = a.every; });
+        }
+        log(`Added ${p.name} with ${a.count} ${flats ? placeWord(p, a.count) : a.count === 1 ? 'room' : 'rooms'}`);
+        save();
+        return { text: `Done. ${p.name} is added. Do you want to add a tenant now?`,
+          after: [{ label: 'Yes, add a tenant', main: true, run: () => startHelper('tenant', { property: p.id }) }, { label: `Open ${p.name}`, run: () => go('property/' + p.id) }, { label: 'Add another property', run: () => startHelper('property') }] };
+      },
+      form: () => addPropertySheet(),
     },
 
     /* ---- Record a payment ---- */
@@ -1327,7 +1385,42 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const byUnit = (id) => byId(state.units, id);
   const helperSpaceWord = (p) => (p.kind === 'shops' ? 'shop' : p.kind === 'boarding' ? 'room or bed space' : 'flat or house');
 
+  // The big "one question at a time" button at the top of Tenants and Properties.
+  const helperStart = (flow, ic, title, sub) => `<button class="helper-start" data-action="helper" data-flow="${flow}"><span class="at-icon">${icon(ic)}</span><span class="grow"><strong>${title}</strong><span>${sub}</span></span>${icon('chev', 'chev')}</button>`;
   let helper = null;
+  /* Speaking answers (Android app only). The phone turns speech into words itself, with no internet:
+     nothing is sent anywhere. Phones that can't do that, and the website, show no microphone. */
+  let voiceOK = false;
+  if (window.LHNative && window.LHNative.voice) window.LHNative.voice.available().then((v) => { voiceOK = v; if (route()[0] === 'helper' && helper) renderHelper(); });
+  const VOICE_ERRORS = {
+    nothing: "I didn't hear anything. Tap the microphone and speak again.",
+    denied: 'Landlord Hub needs your OK to use the microphone. Tap the microphone again and choose Allow.',
+    language: "Your phone can't understand English speech without the internet yet. Type your answer instead.",
+    unavailable: "Speaking answers doesn't work on this phone. Type your answer instead.",
+  };
+  async function helperListen() {
+    if (!helper || helper.listening || !voiceOK) return;
+    const s = helper.step; if (!s || helper.phase !== 'ask') return;
+    helper.listening = true; helper.err = ''; renderHelper();
+    let said = '';
+    try { said = String(await window.LHNative.voice.listen()).trim(); }
+    catch (e) { helper.listening = false; if (e && e.code !== 'busy') helper.err = VOICE_ERRORS[e && e.code] || "Voice didn't work. Type your answer instead."; return renderHelper(); }
+    helper.listening = false;
+    if (!said) { helper.err = VOICE_ERRORS.nothing; return renderHelper(); }
+    const field = document.getElementById('helper-in');
+    if (field && s.type !== 'date') {
+      // Put what was heard in the box, so the landlord can check it and tap Next.
+      field.value = s.type === 'phone' || s.type === 'number' ? said.replace(/[^\d.,\s]/g, '').trim() || said : said;
+      renderHelperVoice(); field.focus(); return;
+    }
+    // Only buttons to choose from: pick the one whose words were said.
+    const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const heard = norm(said), labels = (helper.choiceLabels || []).map(norm);
+    let i = labels.findIndex((l) => l === heard);
+    if (i < 0) i = labels.findIndex((l) => l && (heard.includes(l) || l.includes(heard)));
+    if (i >= 0) return answerHelper(helper.choiceValues[i], helper.choiceLabels[i]);
+    helper.err = `I heard "${said}". Tap one of the answers, or speak again.`; renderHelper();
+  }
   function newHelper(id, preset) {
     const H = HELPERS[id];
     helper = { id, ans: { ...(preset || {}) }, preset: preset || {}, log: [], hist: [], step: null, phase: 'ask', after: [], err: '' };
@@ -1345,7 +1438,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const H = HELPERS[helper.id], a = helper.ans;
     for (const s of H.steps) {
       if (s.when && !s.when(a)) continue;
-      if (a[s.key] !== undefined) continue;
+      if (s.multi ? (a[s.key] || []).length >= s.multi(a) : a[s.key] !== undefined) continue;
       if (s.auto) { const v = s.auto(a); if (v !== undefined) { a[s.key] = v; helper.log.push({ hub: true, text: s.autoSay(a) }); continue; } }
       helper.step = s; helper.phase = 'ask';
       helper.log.push({ hub: true, text: s.ask(a) });
@@ -1368,8 +1461,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const problem = s.check && s.check(v, helper.ans);
     if (problem) { helper.err = problem; return renderHelper(); }
     helper.err = ''; helper.matches = null;
-    helper.ans[s.key] = s.fix ? s.fix(v) : v;
-    (s.clears || []).forEach((k) => delete helper.ans[k]);
+    const val = s.fix ? s.fix(v) : v;
+    if (s.multi) helper.ans[s.key] = [...(helper.ans[s.key] || []), val];
+    else { helper.ans[s.key] = val; (s.clears || []).forEach((k) => delete helper.ans[k]); }
     advanceHelper();
     renderHelper();
   }
@@ -1381,7 +1475,11 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const h = helper.hist.pop();
     if (!h) return;
     const H = HELPERS[helper.id], idx = H.steps.findIndex((s) => s.key === h.key);
-    H.steps.slice(idx).forEach((s) => { if (!(s.key in helper.preset)) delete helper.ans[s.key]; });
+    H.steps.slice(idx).forEach((s, i) => {
+      if (s.key in helper.preset) return;
+      if (i === 0 && s.multi && (helper.ans[s.key] || []).length) { helper.ans[s.key] = helper.ans[s.key].slice(0, -1); if (!helper.ans[s.key].length) delete helper.ans[s.key]; }
+      else delete helper.ans[s.key];
+    });
     helper.log.length = h.logAt - 1; helper.err = ''; helper.matches = null;
     advanceHelper(); renderHelper();
   }
@@ -1427,15 +1525,21 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const choices = helper.matches ? helper.matches.map((id) => ({ value: id, label: byId(state.tenants, id).name, sub: unitOf(byId(state.tenants, id)).label })) : (s.choices ? s.choices(a) : []);
     const picks = choices.map((c, i) => big(`data-action="helperPick" data-i="${i}"`, c.label, c.sub, false)).join('');
     helper.choiceValues = choices.map((c) => c.value);
+    helper.choiceLabels = choices.map((c) => c.label);
     const typed = s.type !== 'choice' || s.allowText;
+    const mic = voiceOK;
+    const micButton = `<button type="button" class="btn helper-mic${helper.listening ? ' on' : ''}" data-action="helperListen" aria-label="${helper.listening ? 'Listening' : 'Speak your answer'}">${icon('mic', 'sm')}</button>`;
     const kind = s.type === 'number' ? 'type="text" inputmode="decimal"' : s.type === 'phone' ? 'type="tel" inputmode="tel"' : s.type === 'date' ? `type="date"${s.max ? ` max="${s.max(a)}"` : ''}` : 'type="text" autocapitalize="words"';
     const ph = s.type === 'date' ? '' : `placeholder="${esc(s.placeholder || s.allowText || 'Type your answer')}"`;
     return `${picks ? `<div class="helper-choices">${picks}</div>` : ''}
       ${typed ? `<form class="helper-type" data-form="helperAnswer" autocomplete="off">${s.type === 'date' && picks ? '<label class="small muted" for="helper-in">Or choose a date</label>' : ''}
         <div class="helper-type-row"><input id="helper-in" class="input" name="v" ${kind} ${ph} aria-label="${esc(s.ask(a))}" ${s.type === 'date' ? '' : 'maxlength="60"'}>
-        <button class="btn primary" type="submit">Next</button></div></form>` : ''}
+        ${mic && s.type !== 'date' ? micButton : ''}<button class="btn primary" type="submit">Next</button></div></form>` : ''}
+      ${mic && !typed ? `<button class="btn block mt-s helper-say${helper.listening ? ' on' : ''}" data-action="helperListen">${icon('mic', 'sm')}${helper.listening ? 'Listening… speak now' : 'Say your answer'}</button>` : ''}
+      ${helper.listening && typed ? '<div class="small muted mt-s helper-listening" role="status">Listening… speak now</div>' : ''}
       ${s.optional ? `<button class="btn ghost block mt-s" data-action="helperSkip">Skip</button>` : ''}`;
   }
+  function renderHelperVoice() { const m = document.querySelector('.helper-mic'); if (m) m.classList.toggle('on', !!helper.listening); const l = document.querySelector('.helper-listening'); if (l && !helper.listening) l.remove(); }
   function renderHelper() {
     const box = document.getElementById('helper-log'), inp = document.getElementById('helper-input');
     if (!box || !inp) return render();
@@ -1739,7 +1843,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   function tenantByName(name) {
     if (!name) return null;
     const words = name.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-    const hits = activeTenants().filter((t) => { const tn = t.name.toLowerCase(); return words.length && words.every((w) => tn.includes(w)); });
+    const has = (n) => { const tn = String(n || '').toLowerCase(); return words.length && words.every((w) => tn.includes(w)); };
+    const hits = activeTenants().filter((t) => has(t.momoName) || has(t.name));
     return hits.length === 1 ? hits[0] : null;
   }
   const smsKey = (m) => (m.ref ? 'ref:' + m.ref.toUpperCase() : `x:${m.phone}|${m.amount}|${m.date}`);
@@ -1837,7 +1942,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       let t = null;
       if (!m.unverified) {
         if (m.phone) t = tenantByLine(m.phone);
-        else if (m.name) { const hits = activeTenants().filter((x) => LH.sameName(x.name, m.name)); t = hits.length === 1 ? hits[0] : null; }
+        // The name the tenant's line is registered in (as MoMo / Airtel show it) counts first, then their saved name.
+        else if (m.name) { const hits = activeTenants().filter((x) => (x.momoName && LH.sameName(x.momoName, m.name)) || LH.sameName(x.name, m.name)); t = hits.length === 1 ? hits[0] : null; }
       }
       const wallet = LH.wallet(m.net || LH.network(state.landlord.phone));
       if (t) {
@@ -2321,6 +2427,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   const lineRow = (p = '') => `<div class="line-row"><div class="input-group grow"><span class="prefix">+260</span><input class="input" name="lines" type="tel" inputmode="tel" placeholder="97 123 4567" value="${p ? esc(LH.cleanPhone(p).slice(1)) : ''}" aria-label="Other phone line"></div><button type="button" class="icon-btn plain" data-action="removeLine" aria-label="Remove this line">${icon('x')}</button></div>`;
   // Cleans the extra lines: valid 10-digit numbers, no repeats, not the main number.
+  const momoNameOf = (f) => String(f.get('momoName') || '').replace(/[^A-Za-z' .-]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 60);
   const readLines = (f, main) => [...new Set(f.getAll('lines').map(LH.cleanPhone).filter((p) => p.length === 10 && p !== main))];
 
   function tenantFormSheet(t, unitId) {
@@ -2338,6 +2445,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div id="new-person">
         <label class="field"><span class="label">Full name</span><input class="input" name="name" required placeholder="e.g. Mapalo Chirwa" value="${editing ? esc(t.name) : ''}"></label>
         <label class="field"><span class="label">Phone number</span><div class="input-group"><span class="prefix">+260</span><input class="input" name="phone" type="tel" inputmode="tel" required placeholder="96 123 4567" data-input="phoneNet" value="${editing ? esc(LH.cleanPhone(t.phone).slice(1)) : ''}"></div><div class="help" id="net-help">${editing ? 'Their app account uses this number to sign in.' : 'After saving, you can send them a link to join you on the app.'}</div></label>
+        <label class="field"><span class="label">Name on their line <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="momoName" maxlength="60" autocapitalize="characters" placeholder="e.g. MAPALO CHIRWA" value="${editing ? esc(t.momoName || '') : ''}"><div class="help">The name the line is registered in: what MoMo or Airtel shows when they send money.</div></label>
         <div class="field"><span class="label">Other lines they pay from <span class="faint" style="font-weight:400">(optional)</span></span>
           <div class="lines" id="lines">${(editing ? t.lines || [] : []).map(lineRow).join('')}</div>
           <button type="button" class="btn sm block mt-s" data-action="addLine">${icon('plus', 'sm')}Add another line</button>
@@ -3084,7 +3192,7 @@ We never sell your data or use it for adverts.</div>
       save(); closeSheet(); render();
       toast(`Moved to ${unitOf(t).label}. New rent from ${fmtDay(parse(tn.chargeFrom || tn.moveIn))}.`);
     },
-    addProperty: () => addPropertySheet(),
+    addProperty: () => (session.role === 'landlord' ? startHelper('property') : addPropertySheet()),
     addUnit: (d) => addUnitSheet(d.id),
     inviteCaretaker: () => inviteCaretakerSheet(),
     newNotice: () => newNoticeSheet(),
@@ -3155,6 +3263,7 @@ We never sell your data or use it for adverts.</div>
     helper: (d) => startHelper(d.flow),
     helperPick: (d, el) => { const v = helper && helper.choiceValues ? helper.choiceValues[Number(d.i)] : undefined; if (v !== undefined) answerHelper(v, el.querySelector('span') ? el.querySelector('span').textContent : undefined); },
     helperSkip: () => answerHelper(''),
+    helperListen: () => (helper && helper.listening ? window.LHNative.voice.stop() : helperListen()),
     helperBack: () => helperBack(),
     helperChange: (d) => helperChange(d.k),
     helperSave: () => saveHelper(),
@@ -3610,7 +3719,7 @@ We never sell your data or use it for adverts.</div>
         LH.startTenancy(state, t, unitId, since, { dueDay, every, deposit: Number(f.get('deposit')) || 0 });
         log(`${t.name} came back, now in ${unitOf(t).label}, ${propOf(unitOf(t)).name}`);
       } else {
-        t = { id: LH.uid('t'), name: f.get('name').trim(), phone, lines: readLines(f, phone), lang: f.get('lang') };
+        t = { id: LH.uid('t'), name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f), lang: f.get('lang') };
         state.tenants.push(t);
         LH.startTenancy(state, t, unitId, since, { dueDay, every, deposit: Number(f.get('deposit')) || 0 });
         inviteData(t); // creates their personal invite
@@ -3628,7 +3737,7 @@ We never sell your data or use it for adverts.</div>
       if (!(dueDay >= 1 && dueDay <= 31)) return toast('Rent due day must be from 1 to 31');
       const every = Math.round(Number(f.get('every')) || 1);
       if (!(every >= 1 && every <= 24)) return toast('Payment period must be from 1 to 24 months');
-      Object.assign(t, { name: f.get('name').trim(), phone, lines: readLines(f, phone), lang: f.get('lang') });
+      Object.assign(t, { name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f), lang: f.get('lang') });
       // The current tenancy's terms (moving to another space is its own step, so history isn't rewritten).
       const tn = LH.currentTenancy(state, t);
       if (tn && !tn.moveOut) Object.assign(tn, { dueDay, every, deposit: Number(f.get('deposit')) || 0, name: t.name, phone: t.phone, moveIn: f.get('since') || tn.moveIn });
