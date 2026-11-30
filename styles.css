@@ -1000,3 +1000,31 @@ body.loading-data::before {
 .helper-start .chev { color: var(--accent); }
 .helper-mic { flex: none; width: 52px; min-height: 52px; padding: 0; justify-content: center; }
 .helper-mic.on, .helper-say.on { background: var(--accent); border-color: var(--accent); color: #fff; animation: lh-breathe 1.2s ease-in-out infinite; }
+
+/* ---------- Hubbot: the round H above the bottom bar, and its quick options ---------- */
+.hubbot-fab {
+  position: fixed; right: 14px; bottom: calc(74px + env(safe-area-inset-bottom)); z-index: 19;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.hubbot-fab .hubbot-logo { filter: drop-shadow(0 6px 14px rgba(126, 2, 35, 0.35)); transition: transform 0.15s ease; }
+.hubbot-fab:active .hubbot-logo { transform: scale(0.93); }
+.hubbot-fab-label { font-size: 11px; font-weight: 750; letter-spacing: 0.02em; color: var(--accent); background: var(--surface); padding: 1px 7px; border-radius: 9px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+.hubbot-fab:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 50%; }
+.main:has(~ .hubbot-fab) { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
+@media (min-width: 900px) {
+  .hubbot-fab { right: 28px; bottom: 28px; }
+  .main:has(~ .hubbot-fab) { padding-bottom: 120px; }
+}
+.hubbot-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.hubbot-head h2 { font: 700 calc(22px * var(--ts))/1.2 var(--font-display); margin: 0 0 2px; color: var(--accent); }
+.hubbot-head .hubbot-logo { flex: none; }
+.hubbot-option { justify-content: flex-start; }
+.hubbot-option .grow { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.hubbot-option .grow small { text-align: left; }
+.hubbot-option .at-icon { flex: none; }
+.hubbot-option .chev { color: var(--accent); flex: none; }
+.helper-hub { display: flex; align-items: center; gap: 5px; }
+.helper-hub .hubbot-logo { flex: none; }
+.helper-start .hubbot-logo { flex: none; }
+.hubbot-fab .hubbot-logo > circle:first-of-type, .hubbot-fab .hubbot-logo > path:first-of-type { stroke: #fff; stroke-width: 2.2; }

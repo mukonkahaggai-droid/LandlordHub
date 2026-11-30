@@ -292,6 +292,7 @@
       </aside>
       <main class="main" id="main">${navigator.onLine ? '' : offlineBar()}${content}</main>
       <nav class="tabbar" aria-label="Main">${nav.filter((n) => n[0] !== top).map((n) => link(n, 'tab')).join('')}</nav>
+      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions">${hubbotLogo(58)}<span class="hubbot-fab-label">Hubbot</span></button>` : ''}
     </div>`;
   }
 
@@ -785,7 +786,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     };
     const chips = [['all', 'All'], ['late', 'Late'], ['partial', 'Part paid'], ['due', 'Due soon'], ['paid', 'Paid'], ['past', 'Past']];
     return `${head('Tenants', { sub: `${all.length} tenants across ${liveProps().length} properties`, action: `<button class="icon-btn" data-action="addTenant" aria-label="Add tenant">${icon('plus')}</button>` })}
-      ${helperStart('tenant', 'user', 'Add a tenant', 'I will ask you one question at a time')}
+      ${helperStart('tenant', 'user', 'Add a tenant', 'Hubbot will ask you one question at a time')}
       <div class="search"><label class="sr" for="tq">Search tenants</label>${icon('search', 'sm')}<input id="tq" class="input" type="search" placeholder="Search by name, phone or house" value="${esc(ui.tenantQuery)}" data-input="tenantSearch" autocomplete="off"></div>
       <div class="chips mt" role="tablist">${chips.map(([k, l]) => `<button class="chip${ui.tenantFilter === k ? ' active' : ''}" data-action="tenantFilter" data-f="${k}" role="tab" aria-selected="${ui.tenantFilter === k}">${l}<span class="count">${groups[k].length}</span></button>`).join('')}</div>
       <div class="list mt" id="tenant-list">${tenantListHTML(groups[ui.tenantFilter])}</div>`;
@@ -902,7 +903,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const shown = ui.propFilter === 'all' ? props : props.filter((p) => propGroup(p) === ui.propFilter);
     const emptyText = { all: 'No properties yet. Tap + to add your first one.', boarding: 'No boarding houses yet.', homes: 'No houses or flats yet.', shops: 'No shops yet. Tap + and choose “Shops” to add them.' }[ui.propFilter];
     return `${head('Properties', { sub: `${liveUnits.length} places to rent · ${liveUnits.filter((u) => tenantIn(u)).length} rented out`, action: `<button class="icon-btn" data-action="addProperty" aria-label="Add property">${icon('plus')}</button>` })}
-      ${helperStart('property', 'building', 'Add a property', 'I will ask you one question at a time')}
+      ${helperStart('property', 'building', 'Add a property', 'Hubbot will ask you one question at a time')}
       <div class="chips" role="tablist" aria-label="Show">${chips.map(([k, l]) => `<button class="chip${ui.propFilter === k ? ' active' : ''}" data-action="propFilter" data-f="${k}" role="tab" aria-selected="${ui.propFilter === k}">${l}<span class="count">${count(k)}</span></button>`).join('')}</div>
       <div class="stack mt">${shown.length ? '' : `<div class="empty">${emptyText}</div>`}${shown.map((p) => {
         const units = state.units.filter((u) => u.propertyId === p.id);
@@ -1325,6 +1326,39 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       form: () => addPropertySheet(),
     },
 
+    /* ---- Send a notice ---- */
+    notice: {
+      title: 'Send a notice',
+      start: () => (activeTenants().length ? null : { text: 'You have no tenants yet, so there is nobody to send a notice to.', after: [{ label: 'Set up a new tenant', main: true, run: () => startHelper('tenant') }] }),
+      intro: "Let's send a notice to your tenants. I will ask one question at a time.",
+      steps: [
+        { key: 'to', type: 'choice', ask: () => 'Who should get the notice?',
+          choices: () => [{ value: 'all', label: 'All my tenants', sub: `${activeTenants().length} tenants` }, ...(liveProps().filter((p) => tenantsAt(p.id).length).length > 1 ? [{ value: 'property', label: 'Tenants in one property' }] : []), { value: 'one', label: 'One tenant' }],
+          show: (v) => ({ all: 'All my tenants', property: 'Tenants in one property', one: 'One tenant' }[v]), clears: ['property', 'tenant', 'about'] },
+        { key: 'property', type: 'choice', when: (a) => a.to === 'property', ask: () => 'Which property?',
+          choices: () => liveProps().filter((p) => tenantsAt(p.id).length).map((p) => ({ value: p.id, label: p.name, sub: `${tenantsAt(p.id).length} tenant${tenantsAt(p.id).length === 1 ? '' : 's'}` })), show: (v) => byId(state.properties, v).name },
+        { key: 'tenant', type: 'choice', when: (a) => a.to === 'one', ask: () => 'Which tenant? Tap their name, or type it.', allowText: 'Type a name',
+          choices: () => activeTenants().slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: unitOf(t).label })),
+          match: (v) => { const words = String(v).toLowerCase().split(/\s+/).filter(Boolean); return activeTenants().filter((t) => words.every((w) => t.name.toLowerCase().includes(w))); },
+          show: (v) => byId(state.tenants, v).name },
+        { key: 'about', type: 'choice', ask: () => 'What is the notice about?',
+          choices: (a) => [{ value: 'service', label: 'Water or power will be off' }, { value: 'increase', label: 'Rent is going up' }, ...(a.to === 'one' ? [{ value: 'late', label: 'Rent is late' }, { value: 'vacate', label: 'They must move out' }] : []), { value: 'general', label: 'Something else' }],
+          show: (v) => ({ service: 'Water or power will be off', increase: 'Rent is going up', late: 'Rent is late', vacate: 'They must move out', general: 'Something else' }[v]) },
+      ],
+      ids: (a) => (a.to === 'all' ? activeTenants() : a.to === 'property' ? tenantsAt(a.property) : [byId(state.tenants, a.tenant)]).map((t) => t.id),
+      summary(a) {
+        const to = a.to === 'all' ? `All my tenants (${activeTenants().length})` : a.to === 'property' ? `Everyone at ${byId(state.properties, a.property).name} (${tenantsAt(a.property).length})` : byId(state.tenants, a.tenant).name;
+        return [['To', to, 'to'], ['About', { service: 'Water or power will be off', increase: 'Rent is going up', late: 'Rent is late', vacate: 'They must move out', general: 'Something else' }[a.about], 'about'], ['Then', 'You read the notice, change the words in [brackets], and tap Send', null]];
+      },
+      confirmWord: 'Yes, write the notice',
+      save(a) {
+        const ids = this.ids(a);
+        setTimeout(() => newNoticeSheet({ tpl: a.about, audience: ids, tenant: a.to === 'one' ? a.tenant : undefined }), 50);
+        return { text: 'The notice is written and open. Change the words in [brackets] to your own details, then tap Send.', after: [{ label: 'Back to Home', run: () => go('home') }] };
+      },
+      form: () => newNoticeSheet({}),
+    },
+
     /* ---- Record a payment ---- */
     payment: {
       title: 'Record a payment',
@@ -1383,10 +1417,34 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     },
   };
   const byUnit = (id) => byId(state.units, id);
+  const tenantsAt = (pid) => activeTenants().filter((t) => unitOf(t) && unitOf(t).propertyId === pid);
   const helperSpaceWord = (p) => (p.kind === 'shops' ? 'shop' : p.kind === 'boarding' ? 'room or bed space' : 'flat or house');
 
+  /* ---------- Hubbot ----------
+     The step-by-step helper's name. Its logo is a white H in a chat bubble, in the app's own burgundy
+     (with a soft pink spark). The round H button floats above the bottom bar for landlords; tapping it
+     opens Hubbot's quick options. */
+  let hubbotN = 0;
+  function hubbotLogo(size = 48) {
+    const id = 'hbg' + (++hubbotN);
+    return `<svg class="hubbot-logo" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b3385c"/><stop offset="1" stop-color="#7e0223"/></linearGradient></defs>
+      <circle cx="24" cy="23" r="20" fill="url(#${id})"/><path d="M9.5 33.5 5 44l11.5-5.2Z" fill="url(#${id})"/>
+      <path d="M17.5 14.5v17M30.5 14.5v17M17.5 23h13" stroke="#fff" stroke-width="4.6" stroke-linecap="round" fill="none"/>
+      <circle cx="36.5" cy="10.5" r="3.6" fill="#f6c3d0" stroke="#fff" stroke-width="1.4"/></svg>`;
+  }
+  const HUBBOT_OPTIONS = [
+    ['property', 'building', 'Set up a new property', 'Flats, houses, a boarding house or shops'],
+    ['tenant', 'user', 'Set up a new tenant', 'Put a tenant in one of your properties'],
+    ['payment', 'wallet', 'Record a payment', 'A tenant paid you'],
+    ['remind', 'bell', 'Send rent reminders', 'To tenants who owe'],
+    ['notice', 'notice', 'Send a notice to tenants', 'Water, power, rent changes and more'],
+  ];
+  function hubbotSheet() {
+    openSheet(`<div class="hubbot-head">${hubbotLogo(52)}<div class="grow"><h2>Hubbot</h2><div class="small muted">Hi! What would you like to do? I will ask you one question at a time.</div></div><button class="icon-btn plain" data-action="closeSheet" aria-label="Close">${icon('x')}</button></div>
+      <div class="helper-choices">${HUBBOT_OPTIONS.map(([flow, ic, label, sub]) => `<button class="helper-choice hubbot-option" data-action="hubbotGo" data-flow="${flow}"><span class="at-icon">${icon(ic)}</span><span class="grow"><span>${label}</span><small>${sub}</small></span>${icon('chev', 'chev')}</button>`).join('')}</div>`);
+  }
   // The big "one question at a time" button at the top of Tenants and Properties.
-  const helperStart = (flow, ic, title, sub) => `<button class="helper-start" data-action="helper" data-flow="${flow}"><span class="at-icon">${icon(ic)}</span><span class="grow"><strong>${title}</strong><span>${sub}</span></span>${icon('chev', 'chev')}</button>`;
+  const helperStart = (flow, ic, title, sub) => `<button class="helper-start" data-action="helper" data-flow="${flow}">${hubbotLogo(40)}<span class="grow"><strong>${title}</strong><span>${sub}</span></span>${icon('chev', 'chev')}</button>`;
   let helper = null;
   /* Speaking answers (Android app only). The phone turns speech into words itself, with no internet:
      nothing is sent anywhere. Phones that can't do that, and the website, show no microphone. */
@@ -1504,9 +1562,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const lines = helper.log.map((m) => {
       if (m.me) return `<div class="bubble mine">${esc(m.text)}</div>`;
       const sumRows = m.summary ? `<div class="helper-summary">${H.summary(a).map(([k, v]) => `<div class="helper-row"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('')}</div><div class="helper-q">Is this correct?</div>` : '';
-      return `<div class="bubble theirs"><span class="helper-hub" aria-hidden="true">Hub</span>${esc(m.text)}${sumRows}</div>`;
+      return `<div class="bubble theirs"><span class="helper-hub">${hubbotLogo(18)}Hubbot</span>${esc(m.text)}${sumRows}</div>`;
     });
-    if (helper.err) lines.push(`<div class="bubble theirs helper-err" role="alert"><span class="helper-hub" aria-hidden="true">Hub</span>${esc(helper.err)}</div>`);
+    if (helper.err) lines.push(`<div class="bubble theirs helper-err" role="alert"><span class="helper-hub">${hubbotLogo(18)}Hubbot</span>${esc(helper.err)}</div>`);
     return `<div class="thread">${lines.join('')}</div>`;
   }
   function helperInputHTML() {
@@ -1554,7 +1612,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     if (!HELPERS[id]) id = 'tenant';
     if (!helper || helper.id !== id) newHelper(id);
     const H = HELPERS[id];
-    return `${head(H.title, { back: 'home', sub: 'One question at a time', action: `<button class="btn sm" id="helper-back" data-action="helperBack" ${helperCanGoBack() ? '' : 'hidden'}>${icon('back', 'sm')}Back</button>` })}
+    return `${head(H.title, { back: 'home', sub: 'Hubbot · one question at a time', action: `<button class="btn sm" id="helper-back" data-action="helperBack" ${helperCanGoBack() ? '' : 'hidden'}>${icon('back', 'sm')}Back</button>` })}
       <div id="helper-log" class="helper-log">${helperHTML()}</div>
       <div id="helper-input" class="helper-input">${helperInputHTML()}</div>
       ${H.form ? `<div class="helper-form-link"><button class="btn ghost sm" data-action="helperForm">Prefer a form? Fill in the form instead</button></div>` : ''}`;
@@ -3261,6 +3319,8 @@ We never sell your data or use it for adverts.</div>
     toggleReminder: (d, el) => { reminderSettings()[d.k] = el.checked; save(); scheduleRentNotes(true); toast(el.checked ? 'Reminder turned on' : 'Reminder turned off'); },
     rentNotesOn: () => turnOnRentNotes(),
     helper: (d) => startHelper(d.flow),
+    hubbot: () => hubbotSheet(),
+    hubbotGo: (d) => { closeSheet(); setTimeout(() => startHelper(d.flow), 120); },
     helperPick: (d, el) => { const v = helper && helper.choiceValues ? helper.choiceValues[Number(d.i)] : undefined; if (v !== undefined) answerHelper(v, el.querySelector('span') ? el.querySelector('span').textContent : undefined); },
     helperSkip: () => answerHelper(''),
     helperListen: () => (helper && helper.listening ? window.LHNative.voice.stop() : helperListen()),
