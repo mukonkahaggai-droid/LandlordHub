@@ -36,8 +36,8 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+@media all { /* dark look: data-theme="dark" is set by the app when the phone is dark (Same as phone) or Dark is chosen */
+  :root[data-theme="dark"] {
     --accent: #d97a93;
     --accent-strong: #e693a8;
     --accent-soft: #3a1a24;
@@ -614,8 +614,8 @@ input:focus-visible + .pick-box { outline: 2px solid var(--accent); outline-offs
   --raise: 0 1px 2px rgba(45, 12, 24, 0.05), 0 14px 30px -14px rgba(70, 15, 35, 0.28);
   --card-grad: linear-gradient(145deg, #a3304f 0%, #82102f 52%, #5c0019 100%);
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+@media all { /* dark look: data-theme="dark" is set by the app when the phone is dark (Same as phone) or Dark is chosen */
+  :root[data-theme="dark"] {
     --bg: #100d0e; --surface: #1a1617; --surface-2: #211c1e; --line: #2d2628;
     --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 22px -12px rgba(0, 0, 0, 0.8);
     --card-grad: linear-gradient(145deg, #8e2443 0%, #6a0c27 55%, #420013 100%);
@@ -1028,3 +1028,9 @@ body.loading-data::before {
 .helper-hub { display: flex; align-items: center; gap: 5px; }
 .helper-hub .hubbot-logo { flex: none; }
 .helper-start .hubbot-logo { flex: none; }
+
+/* Settings → Look: Same as phone / Light / Dark */
+.theme-swatch { display: block; width: 34px; height: 34px; border-radius: 50%; margin: 0 auto 4px; border: 2px solid var(--line); }
+.theme-swatch.light { background: linear-gradient(135deg, #ffffff 50%, #f4f2f3 50%); }
+.theme-swatch.dark { background: linear-gradient(135deg, #1a1617 50%, #100d0e 50%); border-color: #3a3b37; }
+.theme-swatch.system { background: linear-gradient(135deg, #ffffff 50%, #1a1617 50%); border-color: #c9c3c6; }
