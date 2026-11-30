@@ -292,7 +292,7 @@
       </aside>
       <main class="main" id="main">${navigator.onLine ? '' : offlineBar()}${content}</main>
       <nav class="tabbar" aria-label="Main">${nav.filter((n) => n[0] !== top).map((n) => link(n, 'tab')).join('')}</nav>
-      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions">${hubbotLogo(58)}<span class="hubbot-fab-label">Hubbot</span></button>` : ''}
+      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions"><img src="icons/hubbot-button.webp" width="62" height="82" alt=""></button>` : ''}
     </div>`;
   }
 
@@ -1421,17 +1421,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const helperSpaceWord = (p) => (p.kind === 'shops' ? 'shop' : p.kind === 'boarding' ? 'room or bed space' : 'flat or house');
 
   /* ---------- Hubbot ----------
-     The step-by-step helper's name. Its logo is a white H in a chat bubble, in the app's own burgundy
-     (with a soft pink spark). The round H button floats above the bottom bar for landlords; tapping it
-     opens Hubbot's quick options. */
-  let hubbotN = 0;
-  function hubbotLogo(size = 48) {
-    const id = 'hbg' + (++hubbotN);
-    return `<svg class="hubbot-logo" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b3385c"/><stop offset="1" stop-color="#7e0223"/></linearGradient></defs>
-      <circle cx="24" cy="23" r="20" fill="url(#${id})"/><path d="M9.5 33.5 5 44l11.5-5.2Z" fill="url(#${id})"/>
-      <path d="M17.5 14.5v17M30.5 14.5v17M17.5 23h13" stroke="#fff" stroke-width="4.6" stroke-linecap="round" fill="none"/>
-      <circle cx="36.5" cy="10.5" r="3.6" fill="#f6c3d0" stroke="#fff" stroke-width="1.4"/></svg>`;
-  }
+     The step-by-step helper's name. Its logo is a white H in a burgundy chat bubble. The H button (with
+     the name under it) floats above the bottom bar for landlords; tapping it opens Hubbot's quick options. */
+  // The logo picture (icons/hubbot.webp: the bubble; icons/hubbot-button.webp: bubble with the name).
+  const hubbotLogo = (size = 48) => `<img class="hubbot-logo" src="icons/hubbot.webp" width="${size}" height="${size}" alt="" aria-hidden="true">`;
   const HUBBOT_OPTIONS = [
     ['property', 'building', 'Set up a new property', 'Flats, houses, a boarding house or shops'],
     ['tenant', 'user', 'Set up a new tenant', 'Put a tenant in one of your properties'],
