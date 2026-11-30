@@ -292,7 +292,7 @@
       </aside>
       <main class="main" id="main">${navigator.onLine ? '' : offlineBar()}${content}</main>
       <nav class="tabbar" aria-label="Main">${nav.filter((n) => n[0] !== top).map((n) => link(n, 'tab')).join('')}</nav>
-      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions"><img src="icons/hubbot-button.webp" width="62" height="82" alt=""></button>` : ''}
+      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions"><img src="icons/hubbot-button.webp" width="72" height="90" alt=""></button>` : ''}
     </div>`;
   }
 

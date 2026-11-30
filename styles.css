@@ -1003,11 +1003,11 @@ body.loading-data::before {
 
 /* ---------- Hubbot: the round H above the bottom bar, and its quick options ---------- */
 .hubbot-fab {
-  position: fixed; right: 18px; bottom: calc(72px + env(safe-area-inset-bottom)); z-index: 19;
+  position: fixed; right: 13px; bottom: calc(66px + env(safe-area-inset-bottom)); z-index: 19;
   display: flex; flex-direction: column; align-items: center; gap: 1px;
   padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
-.hubbot-fab img { display: block; filter: drop-shadow(0 6px 12px rgba(126, 2, 35, 0.3)); transition: transform 0.15s ease; }
+.hubbot-fab img { display: block; transition: transform 0.15s ease; } /* the logo carries its own soft glow */
 .hubbot-fab:active img { transform: scale(0.93); }
 .hubbot-logo { display: block; object-fit: contain; }
 .hubbot-fab-label { font-size: 11px; font-weight: 750; letter-spacing: 0.02em; color: var(--accent); background: var(--surface); padding: 1px 7px; border-radius: 9px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
