@@ -1034,3 +1034,10 @@ body.loading-data::before {
 .theme-swatch.light { background: linear-gradient(135deg, #ffffff 50%, #f4f2f3 50%); }
 .theme-swatch.dark { background: linear-gradient(135deg, #1a1617 50%, #100d0e 50%); border-color: #3a3b37; }
 .theme-swatch.system { background: linear-gradient(135deg, #ffffff 50%, #1a1617 50%); border-color: #c9c3c6; }
+
+/* Hubbot logo: the glowing version in the dark look, the light version otherwise. */
+.hubbot-logo { display: inline-flex; flex: none; }
+.hb-dark { display: none !important; }
+:root[data-theme="dark"] .hb-light { display: none !important; }
+:root[data-theme="dark"] .hb-dark { display: block !important; }
+.hubbot-logo img { display: block; }

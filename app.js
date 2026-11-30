@@ -311,7 +311,7 @@
       </aside>
       <main class="main" id="main">${navigator.onLine ? '' : offlineBar()}${content}</main>
       <nav class="tabbar" aria-label="Main">${nav.filter((n) => n[0] !== top).map((n) => link(n, 'tab')).join('')}</nav>
-      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions"><img src="icons/hubbot-button.webp" width="72" height="90" alt=""></button>` : ''}
+      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hubbot: quick actions"><img class="hb-light" src="icons/hubbot-button.webp" width="72" height="90" alt=""><img class="hb-dark" src="icons/hubbot-button-dark.webp" width="72" height="90" alt="" loading="lazy"></button>` : ''}
     </div>`;
   }
 
@@ -1442,8 +1442,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   /* ---------- Hubbot ----------
      The step-by-step helper's name. Its logo is a white H in a burgundy chat bubble. The H button (with
      the name under it) floats above the bottom bar for landlords; tapping it opens Hubbot's quick options. */
-  // The logo picture (icons/hubbot.webp: the bubble; icons/hubbot-button.webp: bubble with the name).
-  const hubbotLogo = (size = 48) => `<img class="hubbot-logo" src="icons/hubbot.webp" width="${size}" height="${size}" alt="" aria-hidden="true">`;
+  // The logo pictures: icons/hubbot*.webp for the light look, icons/hubbot*-dark.webp (the glowing one)
+  // for the dark look. Both are in the page; CSS shows the one that matches, so it swaps as soon as the look changes.
+  const hubbotLogo = (size = 48) => `<span class="hubbot-logo"><img class="hb-light" src="icons/hubbot.webp" width="${size}" height="${size}" alt="" aria-hidden="true"><img class="hb-dark" src="icons/hubbot-dark.webp" width="${size}" height="${size}" alt="" aria-hidden="true" loading="lazy"></span>`;
   const HUBBOT_OPTIONS = [
     ['property', 'building', 'Set up a new property', 'Flats, houses, a boarding house or shops'],
     ['tenant', 'user', 'Set up a new tenant', 'Put a tenant in one of your properties'],
