@@ -14,8 +14,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="styles.css">
-  <!-- Light or dark: the phone's own setting unless Light or Dark is chosen in Settings. Set before the page draws, so it never flashes. -->
-  <script>try { var t = localStorage.getItem('landlordhub.theme'); if (t === 'dark' || (t !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
+  <!-- Light by default; Dark, or Same as phone, when chosen in Settings. Set before the page draws, so it never flashes. -->
+  <script>try { var t = localStorage.getItem('landlordhub.theme'); if (t === 'dark' || (t === 'system' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
 </head>
 <body>
   <div id="app"><div class="loader" role="status" aria-live="polite"><div class="loader-box"><div class="loader-badge"><div class="logo" aria-hidden="true"></div></div><p>Getting your records ready…</p></div></div></div>

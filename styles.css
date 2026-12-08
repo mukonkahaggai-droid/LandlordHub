@@ -36,7 +36,7 @@
   color-scheme: light;
 }
 
-@media all { /* dark look: data-theme="dark" is set by the app when the phone is dark (Same as phone) or Dark is chosen */
+@media all { /* dark look: data-theme="dark" is set by the app when Dark is chosen, or Same as phone and the phone is dark */
   :root[data-theme="dark"] {
     --accent: #d97a93;
     --accent-strong: #e693a8;
@@ -614,7 +614,7 @@ input:focus-visible + .pick-box { outline: 2px solid var(--accent); outline-offs
   --raise: 0 1px 2px rgba(45, 12, 24, 0.05), 0 14px 30px -14px rgba(70, 15, 35, 0.28);
   --card-grad: linear-gradient(145deg, #a3304f 0%, #82102f 52%, #5c0019 100%);
 }
-@media all { /* dark look: data-theme="dark" is set by the app when the phone is dark (Same as phone) or Dark is chosen */
+@media all { /* dark look: data-theme="dark" is set by the app when Dark is chosen, or Same as phone and the phone is dark */
   :root[data-theme="dark"] {
     --bg: #100d0e; --surface: #1a1617; --surface-2: #211c1e; --line: #2d2628;
     --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 22px -12px rgba(0, 0, 0, 0.8);

@@ -117,11 +117,11 @@
         ${TEXT_SIZES.map(([v, l], i) => `<button type="button" class="ts-option${v === cur ? ' active' : ''}" role="radio" aria-checked="${v === cur}" data-action="textSize" data-v="${v}"><span class="ts-a" style="font-size:${18 + i * 5}px">A</span>${l}</button>`).join('')}
       </div><p class="muted small mt-s">Changes the size of words everywhere in the app.</p></div></section>${themeCard()}`;
   }
-  /* Light or dark look: by default the same as the phone's own setting (and it follows when the phone
-     switches); Light or Dark can be chosen in Settings, and that choice stays on this phone. */
+  /* Light or dark look: Light by default. Dark, or Same as phone (which follows the phone's own setting,
+     even when it switches), can be chosen in Settings; the choice stays on this phone. */
   const THEME_KEY = 'landlordhub.theme';
-  const THEMES = [['system', 'Same as phone'], ['light', 'Light'], ['dark', 'Dark']];
-  function getTheme() { try { const v = localStorage.getItem(THEME_KEY); return v === 'dark' || v === 'light' ? v : 'system'; } catch (e) { return 'system'; } }
+  const THEMES = [['light', 'Light'], ['dark', 'Dark'], ['system', 'Same as phone']];
+  function getTheme() { try { const v = localStorage.getItem(THEME_KEY); return v === 'dark' || v === 'system' ? v : 'light'; } catch (e) { return 'light'; } }
   const phoneDark = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
   function applyTheme(v) {
     const dark = v === 'dark' || (v === 'system' && phoneDark && phoneDark.matches);
@@ -134,7 +134,7 @@
     return `<section class="section"><div class="section-head"><h2>Look</h2></div>
       <div class="card pad"><div class="ts-options" role="radiogroup" aria-label="Light or dark">
         ${THEMES.map(([v, l]) => `<button type="button" class="ts-option${v === cur ? ' active' : ''}" role="radio" aria-checked="${v === cur}" data-action="theme" data-v="${v}"><span class="theme-swatch ${v}" aria-hidden="true"></span>${l}</button>`).join('')}
-      </div><p class="muted small mt-s">Same as phone follows your phone's light or dark setting. Choose Light or Dark to keep one look always.</p></div></section>`;
+      </div><p class="muted small mt-s">Light is the usual look. Dark is easier on the eyes at night. Same as phone follows your phone's light or dark setting.</p></div></section>`;
   }
   function saveSession() { try { session ? localStorage.setItem(SKEY, JSON.stringify(session)) : localStorage.removeItem(SKEY); } catch (e) {} }
 
@@ -3153,8 +3153,8 @@ We never sell your data or use it for adverts.</div>
       toast(`${money(x.amount)} deduction removed`, () => { state.deductions.push(x); save(); render(); toast('Deduction put back'); });
     },
     theme: (d) => {
-      const v = ['light', 'dark'].includes(d.v) ? d.v : 'system';
-      try { v === 'system' ? localStorage.removeItem(THEME_KEY) : localStorage.setItem(THEME_KEY, v); } catch (e) {}
+      const v = ['dark', 'system'].includes(d.v) ? d.v : 'light';
+      try { v === 'light' ? localStorage.removeItem(THEME_KEY) : localStorage.setItem(THEME_KEY, v); } catch (e) {}
       applyTheme(v); render();
       toast(v === 'dark' ? 'Dark look on' : v === 'light' ? 'Light look on' : "Following your phone's light or dark setting");
     },
