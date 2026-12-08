@@ -311,7 +311,7 @@
       </aside>
       <main class="main" id="main">${navigator.onLine ? '' : offlineBar()}${content}</main>
       <nav class="tabbar" aria-label="Main">${nav.filter((n) => n[0] !== top).map((n) => link(n, 'tab')).join('')}</nav>
-      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hub Assistant: quick actions">${hubbotLogo(46)}<span class="hubbot-fab-label">Hub Assistant</span></button>` : ''}
+      ${session.role === 'landlord' && active !== 'helper' && route()[0] !== 'helper' ? `<button class="hubbot-fab" data-action="hubbot" aria-label="Hub Assistant: quick actions">${hubbotLogo(36)}<span class="hubbot-fab-label">Hub Assistant</span></button>` : ''}
     </div>`;
   }
 
