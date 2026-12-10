@@ -56,6 +56,14 @@ gradlew.bat assembleDebug
 
 The app file appears in `android\app\build\outputs\apk\debug\app-debug.apk`. A copy for phones is kept in `builds\Landlord-Hub-test.apk`; with `node server.js` running, a phone on the same Wi-Fi can download it from `http://192.168.1.177:5173/builds/Landlord-Hub-test.apk`.
 
+## Rent paid from a tenant's phone (money SENT)
+
+A tenant using the Android app can turn on **Account → Rent paid by MoMo or Airtel**. When their own MTN MoMo, Airtel Money or Zamtel pop-up says money was **sent**, Landlord Hub checks first that it went to the **landlord's name** (their profile name, or a name saved under **Account & privacy → Names on your MoMo and Airtel lines**, e.g. `H MUKONKA`). If it did, the payment is recorded for the tenant with its amount and transaction ID and goes to the landlord, who taps **Confirm** (then it comes off the rent) or **Not received**.
+
+- Read from the real messages: Airtel *"You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K10. Txn. ID : MP…"* and MTN *"You have transferred 1.00 ZMW to Priscilla Mubanga (260765785968) … Financial Transaction ID: …"*. Zamtel's wording is not confirmed yet: paste a real one to check it.
+- The landlord confirms because a tenant controls their own phone and could fake a message there.
+- Tests: `npm run test:sms`.
+
 ## Rent reminders for the landlord
 
 In **More → Rent reminders → Turn on**, the landlord's phone shows a notification at about 9:00 three days before rent is due, on the due day and three days late (and weekly after that, if chosen), for tenants who haven't paid. Tenants due the same day share one notification. Tapping it opens the ready-written reminder; nothing is sent to a tenant until the landlord taps WhatsApp or SMS.

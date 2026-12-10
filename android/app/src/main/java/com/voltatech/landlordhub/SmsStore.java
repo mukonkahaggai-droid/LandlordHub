@@ -43,6 +43,16 @@ final class SmsStore {
         return TRUSTED_SENDER.matcher(f).find();
     }
 
+    // Money SENT, read on a tenant's phone: "You have sent Money to …", "You have transferred 1.00 ZMW to …".
+    private static final Pattern SENT_OUT = Pattern.compile("(?i)\\b(you have sent|you have transferred|you have paid|sent to|transferred to|money sent)\\b");
+    private static final Pattern NOT_RENT = Pattern.compile("(?i)\\b(you have received|money received|airtime|bundle|withdraw|cash ?out)\\b");
+    private static final Pattern AMOUNT_ANY = Pattern.compile("(?i)((ZMW|ZK|K)\\s?[0-9][0-9,]*(\\.[0-9]{1,2})?)|([0-9][0-9,]*(\\.[0-9]{1,2})?\\s?(ZMW|ZK))");
+
+    static boolean looksLikeMoneyOut(String body) {
+        if (body == null) return false;
+        return SENT_OUT.matcher(body).find() && AMOUNT_ANY.matcher(body).find() && !NOT_RENT.matcher(body).find();
+    }
+
     static boolean looksLikeMoneyIn(String body) {
         if (body == null) return false;
         return RECEIVED.matcher(body).find() && AMOUNT.matcher(body).find() && !SENT.matcher(body).find();

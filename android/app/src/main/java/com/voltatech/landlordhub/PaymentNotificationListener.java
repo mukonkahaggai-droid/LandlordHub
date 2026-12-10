@@ -12,8 +12,8 @@ import java.util.List;
 
 /**
  * Reads only the pop-up notifications of the phone's own messages app — never the SMS inbox.
- * When a pop-up comes from MTN MoMo, Airtel Money or Zamtel and says money was received, it is
- * kept for Landlord Hub, which matches the sender's number to a tenant and takes it off their rent.
+ * When a pop-up comes from MTN MoMo, Airtel Money or Zamtel and says money was received (on a
+ * landlord's phone) or sent (on a tenant's phone, paying rent), it is kept for Landlord Hub.
  * Every other notification is ignored and not stored.
  *
  * The landlord switches this on once in Settings → Notification access → Landlord Hub.
@@ -52,7 +52,8 @@ public class PaymentNotificationListener extends NotificationListenerService {
     }
 
     private void take(String from, String body, long date) {
-        if (!SmsStore.isTrustedSender(from) || !SmsStore.looksLikeMoneyIn(body)) return;
+        // Money received (the landlord's phone) or money sent (a tenant's phone paying rent).
+        if (!SmsStore.isTrustedSender(from) || !(SmsStore.looksLikeMoneyIn(body) || SmsStore.looksLikeMoneyOut(body))) return;
         if (!SmsStore.add(this, from, body, date)) return; // already seen (the pop-up was updated)
         // If the app is open it records the payment straight away; otherwise as soon as it opens.
         SmsReaderPlugin.deliverLive(from, body, date);

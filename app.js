@@ -1742,6 +1742,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       ${role === 'landlord' ? `<section class="section"><div class="list">
         <div class="row static"><span class="tile neutral">${icon('wallet')}</span><div class="grow"><div class="title">Payout wallet</div><div class="meta">${LH.wallet(LH.network(w.payout))} · ${LH.prettyPhone(w.payout)}</div></div></div>
         <div class="row static"><span class="tile neutral">${icon('building')}</span><div class="grow"><div class="title">${esc(w.business || 'No business name')}</div><div class="meta">Business name on your receipts</div></div></div>
+        <button class="row" data-action="momoNames"><span class="tile neutral">${icon('sms')}</span><div class="grow"><div class="title">Names on your MoMo and Airtel lines</div><div class="meta">${(w.momoNames || []).length ? esc(w.momoNames.join(', ')) : 'Add them so tenants\' payments to you are recognised'}</div></div>${icon('chev', 'chev')}</button>
       </div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Signing in</h2></div><div class="list">
         <div class="row static"><span class="tile neutral">${icon('phone')}</span><div class="grow"><div class="title">Phone number and one-time code</div><div class="meta">No password to remember</div></div></div>
@@ -1829,7 +1830,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return `${head('Repairs', { sub: 'Report something that needs fixing', action: `<button class="btn primary sm" data-action="newRequest">${icon('plus', 'sm')}New</button>` })}
       <div class="list">${list.map(requestRow).join('') || '<div class="empty">Nothing reported. Tap New if something needs fixing.</div>'}</div>`;
   };
-  TN.account = function () { return privacyView('') + textSizeCard() + demoControls(); };
+  TN.account = function () { return tenantSmsCard() + privacyView('') + textSizeCard() + demoControls(); };
 
   /* =====================================================================
      CARETAKER
@@ -2033,6 +2034,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   async function nativeSmsSync(live) {
     if (live) smsQueue.push(live);
+    if (window.LHNative && session && session.role === 'tenant') return tenantSmsSync(); // the tenant's phone: money SENT
     if (!window.LHNative || !session || session.role !== 'landlord') return;
     if (smsSyncing) { smsAgainAfter = true; return; } // a second pop-up while the first is being recorded
     smsSyncing = true;
@@ -2075,6 +2077,63 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   if (window.LHNative) {
     window.LHNative.onMessage((m) => nativeSmsSync(m));
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { nativeSmsSync(); scheduleRentNotes(); } });
+  }
+  /* ---------- The tenant's phone: rent paid by MoMo / Airtel / Zamtel ----------
+     A tenant turns this on once (Account). When their own pop-up says money was SENT to the landlord's
+     name ("You have sent Money to HAGGAI MUKONKA …"), the payment is recorded for them with the amount
+     and transaction ID, and goes to the landlord, who confirms it with one tap (then it comes off the
+     rent). The name is the first check: the landlord's name, or a name the landlord saved as the one
+     their line is registered in. Nothing is read from messages about anything else. */
+  const TEN_AUTO = 'landlordhub.tenantauto', TEN_SINCE = 'landlordhub.tenantsince';
+  const tenantAutoOn = () => !!window.LHNative && lsGet(TEN_AUTO) === '1';
+  const landlordNames = () => [state.landlord && state.landlord.name, ...((state.landlord && state.landlord.momoNames) || [])].filter(Boolean);
+  async function tenantSmsSync() {
+    if (smsSyncing) { smsAgainAfter = true; return; }
+    smsSyncing = true;
+    try {
+      const st = await window.LHNative.status().catch(() => ({ granted: false }));
+      smsAccess = !!st.granted;
+      if (smsWantsOn) {
+        smsWantsOn = false;
+        if (smsAccess) { lsSet(TEN_AUTO, '1'); lsSet(TEN_SINCE, String(Date.now())); render(); toast(`On. Rent you send to ${first(state.landlord.name)} by MoMo or Airtel is recorded by itself.`); }
+        else toast('Notification access is still off, so payments are not recorded yet.');
+      }
+      if (!tenantAutoOn() || !smsAccess) return;
+      const t = myTenant(); if (!t) return;
+      const since = Number(lsGet(TEN_SINCE)) || 0, names = landlordNames();
+      const msgs = smsQueue.splice(0).concat(await window.LHNative.pending().catch(() => []));
+      const added = [];
+      msgs.forEach((x) => {
+        if (x.date && x.date < since) return; // from before it was turned on
+        const m = LH.readSentPopup(x.from, x.body);
+        if (!m || !LH.paidToLandlord(m, names)) return; // first check: sent to the landlord's name
+        const same = (p) => p.tenantId === t.id && p.status !== 'rejected' && m.ref && p.ref && p.ref.toUpperCase() === m.ref.toUpperCase();
+        if (state.payments.some(same) || added.some(same)) return; // already recorded
+        const day = m.date && m.date <= iso(T()) ? m.date : iso(new Date(Number(x.date) || Date.now()));
+        const p = { id: LH.uid('p'), tenantId: t.id, amount: m.amount, date: day, method: LH.wallet(m.net), ref: (m.ref || '').slice(0, 60), by: 'tenant', byName: t.name, status: 'pending', proof: '',
+          note: `Read from ${first(t.name)}'s ${LH.wallet(m.net)} message: sent to ${m.toName}${m.toPhone ? ' on ' + LH.prettyPhone(m.toPhone) : ''}`.slice(0, 300), at: Date.now() };
+        if (t.tenancyId) p.tenancyId = t.tenancyId;
+        added.push(p);
+      });
+      if (!added.length) return;
+      state.payments.push(...added);
+      log(`${t.name} paid ${money(sum(added, (p) => p.amount))} by mobile money (read from their message)`);
+      save(); render();
+      toast(`${money(sum(added, (p) => p.amount))} to ${first(state.landlord.name)} recorded. It comes off your rent when ${first(state.landlord.name)} confirms it.`);
+    } finally {
+      smsSyncing = false;
+      if (smsAgainAfter) { smsAgainAfter = false; tenantSmsSync(); }
+    }
+  }
+  function tenantSmsCard() {
+    if (!window.LHNative) return '';
+    const on = tenantAutoOn() && smsAccess !== false, lost = tenantAutoOn() && smsAccess === false, lf = esc(first(state.landlord.name));
+    return `<section class="section"><div class="section-head"><h2>Rent paid by MoMo or Airtel</h2></div>
+      <div class="card pad link-card ${on ? 'ok' : ''}"><span class="at-icon">${icon(on ? 'check' : 'sms')}</span><div class="grow">
+        <strong>${on ? 'On: your payments are recorded by themselves' : lost ? 'Off: notification access was turned off' : 'Record my rent payments by themselves'}</strong>
+        <div class="small muted">${on ? `When your MTN MoMo, Airtel Money or Zamtel message says you sent money to ${lf}, the payment is recorded and sent to ${lf} to confirm.` : `Landlord Hub only looks at the pop-ups from MTN MoMo, Airtel Money and Zamtel. When one says you sent money to ${lf}, the payment is recorded for you, with its transaction ID. Nothing else is read.`}</div>
+        ${on ? '<button class="btn sm mt-s" data-action="tenantAutoOff">Turn off</button>' : '<button class="btn primary sm mt-s" data-action="smsAutoEnable">Turn on</button>'}
+      </div></div></section>`;
   }
   function smsAutoCard() {
     const head = '<section class="section"><div class="section-head"><h2>Automatic MoMo, Airtel and Zamtel payments</h2></div>';
@@ -3500,6 +3559,17 @@ We never sell your data or use it for adverts.</div>
       if (r.granted) nativeSmsSync();
     },
     smsAutoOff: () => { lsSet(SMS_AUTO, null); render(); toast('Automatic payments turned off'); },
+    // The names the landlord's lines are registered in: tenants' phones look for these in "money sent" messages.
+    momoNames: () => {
+      const cur = (state.landlord.momoNames || []).join('\n');
+      openSheet(`${sheetHead('Names on your lines')}
+        <form data-form="momoNames" autocomplete="off">
+          <p class="small muted" style="margin-top:0">When a tenant pays you, their MoMo or Airtel message shows the name your line is registered in, for example <strong>HAGGAI MUKONKA</strong>. Landlord Hub already looks for your name, ${esc(state.landlord.name)}. If your line shows a different name, write it here, one per line.</p>
+          <label class="field"><span class="sr">Names on your lines</span><textarea class="input" name="names" rows="3" placeholder="e.g. H MUKONKA">${esc(cur)}</textarea></label>
+          <button class="btn primary block lg" type="submit">Save</button>
+        </form>`);
+    },
+    tenantAutoOff: () => { lsSet(TEN_AUTO, null); render(); toast('Payments are no longer recorded by themselves'); },
     smsReviewWaiting: () => { const w = smsWaiting(); if (w.length) { openSheet(''); smsResults(w, false); } },
     smsClearWaiting: () => { state.smsWaiting = []; save(); render(); toast('List cleared'); },
     smsAgain: () => smsSheet(),
@@ -3777,6 +3847,12 @@ We never sell your data or use it for adverts.</div>
       toast(`Sent to ${count} tenant${count === 1 ? '' : 's'}`);
     },
     helperAnswer: (f) => answerHelper(String(f.get('v') || '')),
+    momoNames: (f) => {
+      const names = String(f.get('names') || '').split(/\n|,/).map((x) => x.replace(/[^A-Za-z' .-]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase()).filter((x) => x.split(' ').length >= 2 && x.split(' ').some((w) => w.length >= 3)).slice(0, 4);
+      state.landlord.momoNames = [...new Set(names)];
+      log('Updated the names on your MoMo and Airtel lines');
+      save(); closeSheet(); render(); toast(names.length ? 'Saved' : 'Removed');
+    },
     addTenant: (f) => {
       const returning = f.get('who') === 'returning';
       const phone = returning ? '' : LH.cleanPhone(f.get('phone'));

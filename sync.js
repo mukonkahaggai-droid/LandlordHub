@@ -92,7 +92,8 @@
 
   function landlordDoc(st, phone) {
     var L = st.landlord || {};
-    return clean({ name: L.name || '', phone: intl(phone || L.phone), business: L.business || '', email: L.email || '', payout: L.payout || '', joined: L.joined || '' });
+    // momoNames: the names the landlord's lines are registered in, so tenants' phones recognise money sent to them.
+    return clean({ name: L.name || '', phone: intl(phone || L.phone), business: L.business || '', email: L.email || '', payout: L.payout || '', joined: L.joined || '', momoNames: Array.isArray(L.momoNames) ? L.momoNames.slice(0, 4) : [] });
   }
   function settingsDoc(st) { var o = {}; SETTINGS.forEach(function (k) { if (st[k] !== undefined) o[k] = st[k]; }); return clean(o); }
 
@@ -250,6 +251,7 @@
           shadow[''] = s;
           var st = hooks.get(), L = st.landlord = st.landlord || { id: 'L1' };
           ['name', 'business', 'email', 'payout', 'joined'].forEach(function (k) { L[k] = data[k] || ''; });
+          L.momoNames = Array.isArray(data.momoNames) ? data.momoNames : [];
           L.phone = local(data.phone);
           // Our own write coming back changes nothing on screen; only redraw for real changes.
           hooks.changed();
@@ -333,7 +335,7 @@
   }
   var isDoc = function (ref) { return typeof ref.collection === 'function' && typeof ref.where !== 'function'; };
   function emptyShare() { var st = { version: 1, landlord: { id: 'L1', name: '', phone: '' }, reminders: {}, remindedAt: {}, receiptSeq: 0 }; COLS.forEach(function (c) { st[c] = []; }); return st; }
-  function putLandlord(st, data) { st.landlord = { id: 'L1', name: data.name || '', phone: local(data.phone), business: data.business || '', email: data.email || '', payout: data.payout || '' }; }
+  function putLandlord(st, data) { st.landlord = { id: 'L1', name: data.name || '', phone: local(data.phone), business: data.business || '', email: data.email || '', payout: data.payout || '', momoNames: Array.isArray(data.momoNames) ? data.momoNames : [] }; }
   function upsert(list, data) {
     var at = list.findIndex(function (x) { return x.id === data.id; });
     if (at >= 0) { list[at] = data; return; }

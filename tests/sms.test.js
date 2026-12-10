@@ -103,5 +103,35 @@ check('names match in any order and capitals, and only whole names', () => {
   assert.ok(!LH.sameName('Ireen', 'Ireen Mooka')); assert.ok(!LH.sameName('', ''));
 });
 
+console.log('Money SENT on the tenant\'s phone (LH.readSentPopup / LH.paidToLandlord)');
+const AIRTEL_SENT = 'You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K10. Txn. ID : MP261210.1039.N34899.Your available balance is K11.15';
+const MTN_SENT = 'You have transferred 1.00 ZMW to Priscilla Mubanga (260765785968) from your mobile money account 80479190 at 2026-11-11 19:45:21. Your new balance: 8.21 ZMW. Message from sender: bus book payment. Message to receiver: . Financial Transaction ID: 11080508855';
+check('Airtel: name, number, amount (not the balance), Txn. ID', () => {
+  const m = LH.readSentPopup('AirtelMoney', AIRTEL_SENT);
+  assert.deepStrictEqual([m.toName, m.toPhone, m.amount, m.ref, m.net], ['HAGGAI MUKONKA', '0763056780', 10, 'MP261210.1039.N34899', 'Airtel']);
+});
+check('MTN: name, number in brackets, amount before ZMW, date, Financial Transaction ID; not the account number', () => {
+  const m = LH.readSentPopup('MoMo', MTN_SENT);
+  assert.deepStrictEqual([m.toName, m.toPhone, m.amount, m.ref, m.date, m.net], ['Priscilla Mubanga', '0765785968', 1, '11080508855', '2026-11-11', 'MTN']);
+});
+check('Zamtel-style wording is read too (number before the name)', () => {
+  const m = LH.readSentPopup('Zamtel', 'You have sent K500.00 to 0955123456 HAGGAI MUKONKA. Transaction ID: ZK12345678. Your new balance is K200.00');
+  assert.deepStrictEqual([m.toName, m.toPhone, m.amount, m.ref], ['HAGGAI MUKONKA', '0955123456', 500, 'ZK12345678']);
+});
+check('first check: only money sent to the landlord\'s name counts', () => {
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('AirtelMoney', AIRTEL_SENT), ['Haggai Mukonka']), true);
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('MoMo', MTN_SENT), ['Haggai Mukonka']), false);
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('AirtelMoney', AIRTEL_SENT), ['Haggai']), false, 'one word is not enough');
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('AirtelMoney', AIRTEL_SENT), ['Mukonka Properties', 'HAGGAI MUKONKA']), true, 'a saved line name counts');
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('Airtel Money', 'You have sent Money to H MUKONKA on 0763056780.Amount K25. Txn. ID : MP2612.N1.'), ['Haggai Mukonka', 'H MUKONKA']), true, 'initials on the line count');
+  assert.strictEqual(LH.paidToLandlord(LH.readSentPopup('Airtel Money', 'You have sent Money to J MUKONKA on 0763056780.Amount K25. Txn. ID : MP2612.N1.'), ['Haggai Mukonka', 'H MUKONKA']), false, 'other initials do not');
+});
+check('not money sent: received, airtime, from a phone number, or no amount', () => {
+  assert.strictEqual(LH.readSentPopup('AirtelMoney', 'You have received ZMW 126.00 from 770328917 MWANSA SINKALA. TID: PP261116.1211.B43380.'), null);
+  assert.strictEqual(LH.readSentPopup('MoMo', 'You have sent K10 airtime to 0966123456.'), null);
+  assert.strictEqual(LH.readSentPopup('0977123456', AIRTEL_SENT), null);
+  assert.strictEqual(LH.readSentPopup('AirtelMoney', 'You have sent money to HAGGAI MUKONKA.'), null);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

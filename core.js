@@ -446,6 +446,54 @@
     return !!w(a) && w(a) === w(b);
   };
 
+  /* ---------- Money SENT (the tenant's phone) ----------
+     When a tenant pays rent, their own MTN MoMo / Airtel Money / Zamtel pop-up says the money was sent,
+     and to whom: "You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K10. Txn. ID : MP2612…",
+     "You have transferred 1.00 ZMW to Priscilla Mubanga (260765785968) … Financial Transaction ID: 1108…".
+     The first check is the name it went to: it must be the landlord's (LH.paidToLandlord). */
+  LH.parseSentSms = function (text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!/\b(you have sent|you have transferred|you have paid|sent to|transferred to|money sent)\b/i.test(s)) return null;
+    if (/\b(you have received|money received|received from|airtime|bundle|withdraw|cash ?out)\b/i.test(s)) return null;
+    // Amount: K10, ZMW 1,000.00, or 1.00 ZMW; never a balance or a fee.
+    let amount = null; const re = /(?:\b(?:ZMW|ZK)\s?|\bK\s?)([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s?(?:ZMW|ZK)\b/gi; let m;
+    while ((m = re.exec(s))) {
+      const before = s.slice(Math.max(0, m.index - 24), m.index).toLowerCase();
+      if (/bal|balance|fee|charge|levy|tax/.test(before)) continue;
+      amount = Number((m[1] || m[2]).replace(/,/g, '')); break;
+    }
+    if (!(amount > 0)) return null;
+    // Who it went to: the words after "to", before their number, "on", "(" or the end of the sentence.
+    const toPart = (s.match(/\bto\b\s+(.*?)(?=\bfrom your\b|\bAmount\b|\bTxn\b|\bTrans\b|\bTransaction\b|\bFinancial\b|\bRef\b|\bYour\b|$)/i) || [])[1] || '';
+    const FULL = /(?:\+?260|\b0)[\s-]?(?:9[5-7]|7[5-7]|57)(?:[\s-]?\d){7}(?!\d)/, BARE = /\b(?:9[5-7]|7[5-7]|57)\d{7}\b/;
+    const ph = toPart.match(FULL) || toPart.match(BARE);
+    const words = toPart.replace(/\(?\+?\d[\d\s-]*\)?/g, ' ').replace(/\bon\b.*$/i, ' ').split(/[.,;:]/)[0];
+    const name = (words.match(/[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,4}/) || [''])[0].replace(/\s+(on|at|via|the)$/i, '').trim() || null;
+    // Transaction ID (cut at the next sentence: "N34899.Your" → "N34899").
+    const idm = s.match(/(?:Financial Transaction I[Dd]|Transaction\s*I[Dd]|Trans\.?\s*I[Dd]|Txn\.?\s*I[Dd]|TID|Ref(?:erence)?)\s*[:#.]?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-]{3,})/i);
+    let ref = null;
+    if (idm) { const parts = idm[1].split('.'); const keep = []; for (const p of parts) { if (!p || !/\d/.test(p)) break; keep.push(p); } ref = keep.join('.') || null; }
+    const dt = s.match(/(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+    const date = dt ? (dt[1] ? `${dt[1]}-${dt[2]}-${dt[3]}` : `${dt[6]}-${String(dt[5]).padStart(2, '0')}-${String(dt[4]).padStart(2, '0')}`) : null;
+    return { amount, toName: name, toPhone: ph ? LH.cleanPhone(ph[0]) : null, ref, date };
+  };
+  // A pop-up on the tenant's phone: only from MoMo / Airtel / Zamtel themselves.
+  LH.readSentPopup = function (from, body) {
+    const net = LH.senderNet(from);
+    if (!net) return null;
+    const m = LH.parseSentSms(body);
+    return m ? Object.assign(m, { net }) : null;
+  };
+  // Was it sent to the landlord? The name must be the landlord's own, or a name the landlord saved as the
+  // one their line is registered in (e.g. "H MUKONKA"). All of that name's words must be there.
+  LH.paidToLandlord = function (m, names) {
+    if (!m || !m.toName) return false;
+    // Initials count as words ("H MUKONKA"); a name needs two words or more, one of them a real name.
+    const words = (x) => String(x || '').toLowerCase().replace(/[^a-z' -]/g, ' ').split(/\s+/).filter(Boolean);
+    const got = new Set(words(m.toName));
+    return (names || []).some((n) => { const w = words(n); return w.length >= 2 && w.some((x) => x.length >= 3) && w.every((x) => got.has(x)); });
+  };
+
   /* ---------- Messages ----------
      Bemba and Nyanja are first drafts: have a native speaker review before launch. */
   LH.LANGS = { en: 'English', bem: 'Bemba', nya: 'Nyanja' };
