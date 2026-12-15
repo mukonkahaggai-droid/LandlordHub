@@ -82,6 +82,22 @@ public class SmsReaderPlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** Opens the phone's own messages app (its list of conversations), for the landlord to find a payment SMS.
+     *  Android can't open one particular message, so the app says what to look for first. */
+    @PluginMethod
+    public void openMessages(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            Intent i = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            r.put("opened", true);
+        } catch (Exception e) {
+            r.put("opened", false);
+        }
+        call.resolve(r);
+    }
+
     /** Messages kept while the app was closed. They are cleared once handed over. */
     @PluginMethod
     public void getPending(PluginCall call) {

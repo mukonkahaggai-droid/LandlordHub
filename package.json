@@ -11,6 +11,8 @@
     "android:publish": "node -e \"require('fs').copyFileSync('builds/Landlord-Hub-test.apk','builds/Landlord-Hub.apk')\" && gh release upload android-test builds/Landlord-Hub.apk --clobber",
     "vendor:firebase": "node scripts/vendor-firebase.js",
     "test:sms": "node tests/sms.test.js",
+    "test:paylink": "node tests/paylink.test.js",
+    "test:reader": "node tests/reader-stress.test.js",
     "test:reminders": "node tests/reminders.test.js",
     "test:rules": "firebase emulators:exec --only firestore --project demo-landlord-hub \"node --test tests/rules.test.js\""
   },

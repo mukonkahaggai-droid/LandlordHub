@@ -45,6 +45,35 @@ service cloud.firestore {
         && short(d, 'proof', 120) && short(d, 'note', 300) && short(d, 'receipt', 40) && short(d, 'tenancyId', 60);
     }
 
+    // A payment reported from a pay link (the link in a rent reminder). Whoever has the link may report
+    // a payment for that one tenant, waiting for the landlord to confirm; nothing else.
+    function linkPath(d) { return /databases/$(database)/documents/paylinks/$(d.link); }
+    function linkPayment(lid, d, id) {
+      return d.get('link', null) is string && d.link.size() >= 20 && d.link.size() <= 40 && exists(linkPath(d))
+        && get(linkPath(d)).data.lid == lid
+        && d.tenantId == get(linkPath(d)).data.tenantId
+        && d.propertyId == get(linkPath(d)).data.propertyId
+        && d.get('tenancyId', '') == get(linkPath(d)).data.get('tenancyId', '')
+        && d.status == 'pending' && d.by == 'link' && isAmount(d.amount)
+        && d.keys().hasOnly(['id', 'tenantId', 'tenancyId', 'propertyId', 'amount', 'date', 'method', 'ref', 'by', 'byName',
+            'status', 'note', 'at', 'link', 'sms', 'sentAt', 'fromPhone', 'toPhone', '_o'])
+        && ownId(d, id) && short(d, 'date', 10) && short(d, 'method', 40) && short(d, 'ref', 60) && short(d, 'byName', 80)
+        && short(d, 'note', 300) && short(d, 'sms', 800) && short(d, 'sentAt', 16) && short(d, 'fromPhone', 20) && short(d, 'toPhone', 20);
+    }
+
+    // Pay links: one per tenant, named by a long random code that only the tenant's reminders carry.
+    // Anyone with the code can read its short summary (who to pay, how much); nobody can list them.
+    match /paylinks/{code} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if signedIn() && request.resource.data.lid == request.auth.uid
+        && (resource == null || resource.data.lid == request.auth.uid)
+        && code.size() >= 20 && code.size() <= 40
+        && request.resource.data.keys().hasOnly(['lid', 'tenantId', 'tenancyId', 'propertyId', 'first', 'place', 'to', 'names', 'phone', 'owed', 'due', 'at'])
+        && noSecrets(request.resource.data);
+      allow delete: if signedIn() && resource.data.lid == request.auth.uid;
+    }
+
     // A tenant or caretaker finds the landlords they belong to by their own phone number.
     match /{path=**}/members/{phone} {
       allow read: if signedIn() && myPhone() != '' && resource.data.phone == myPhone();
@@ -127,6 +156,9 @@ service cloud.firestore {
               && request.resource.data.method == 'Cash'
               && isAmount(request.resource.data.amount)
               && memberPayment(request.resource.data, payid));
+
+        // Anyone holding the tenant's pay link reports a payment, waiting for the landlord to confirm.
+        allow create: if linkPayment(lid, request.resource.data, payid);
 
         // Only the landlord confirms, rejects, corrects or deletes payments.
         allow update, delete: if isLandlord(lid);

@@ -42,6 +42,16 @@ landlords/{landlordUid}                 name, phone (+260…), business, email, 
   counters/receipts                     next (the next receipt number)
 ```
 
+```
+paylinks/{code}                         one per tenant (code = tenants.payCode, 22 random characters): lid, tenantId, tenancyId,
+                                        propertyId, first, place, to, names, phone, owed, due, at
+```
+
+**Pay links** are the links in rent reminders. Anyone holding the code can read that one summary and report a
+payment for that tenant (`status: 'pending'`, `by: 'link'`, with the pasted message in `sms` and its time in
+`sentAt`), without signing in. They can't list links, read payments, or change one once sent. The landlord's
+**Check** compares it with their own message by amount and time (`LH.matchPayment`, `npm run test:paylink`).
+
 Ids are the same ones the app already uses (`P1`, `T1`, `pay…`), so moving records online keeps every link.
 
 ### Properties, rooms, spaces and tenancies

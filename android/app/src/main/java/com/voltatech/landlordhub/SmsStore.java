@@ -48,13 +48,18 @@ final class SmsStore {
     private static final Pattern NOT_RENT = Pattern.compile("(?i)\\b(you have received|money received|airtime|bundle|withdraw|cash ?out)\\b");
     private static final Pattern AMOUNT_ANY = Pattern.compile("(?i)((ZMW|ZK|K)\\s?[0-9][0-9,]*(\\.[0-9]{1,2})?)|([0-9][0-9,]*(\\.[0-9]{1,2})?\\s?(ZMW|ZK))");
 
+    // Pop-ups can be broken over lines or have double spaces ("You have  sent"): check them as one line.
+    private static String oneLine(String body) { return body.replaceAll("\\s+", " ").trim(); }
+
     static boolean looksLikeMoneyOut(String body) {
         if (body == null) return false;
+        body = oneLine(body);
         return SENT_OUT.matcher(body).find() && AMOUNT_ANY.matcher(body).find() && !NOT_RENT.matcher(body).find();
     }
 
     static boolean looksLikeMoneyIn(String body) {
         if (body == null) return false;
+        body = oneLine(body);
         return RECEIVED.matcher(body).find() && AMOUNT.matcher(body).find() && !SENT.matcher(body).find();
     }
 

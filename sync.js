@@ -448,5 +448,19 @@
     return db.terminate().then(function () { return db.clearPersistence(); }).catch(function (e) { console.warn('Landlord Hub sync:', e); });
   };
 
+  /* Pay links (the link in a rent reminder). paylinks/{code} holds a short summary for the tenant's
+     page; a payment reported from it goes to the landlord's payments, waiting to be confirmed.
+     The tenant isn't signed in: the long random code is what lets them in (see firestore.rules). */
+  api.setPayLink = function (code, data) {
+    return db.collection('paylinks').doc(code).set(clean(data)).catch(function (e) { console.warn('Landlord Hub pay link:', e); });
+  };
+  api.getPayLink = function (code) {
+    return db.collection('paylinks').doc(code).get({ source: 'server' }).then(function (d) { return d.exists ? d.data() : null; });
+  };
+  api.reportLinkPayment = function (lid, p) {
+    // Waits for the server, so the tenant only sees "Sent" once it really arrived.
+    return db.collection('landlords').doc(lid).collection('payments').doc(p.id).set(clean(p));
+  };
+
   window.LHSync = api;
 })();

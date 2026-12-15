@@ -7,6 +7,7 @@
      LHNative.enable()        → { granted }   opens the phone's Notification access screen
      LHNative.pending()       → [messages]    payments that arrived while the app was closed
      LHNative.onMessage(fn)                   called when one arrives while the app is open
+     LHNative.openMessages()  → { opened }    opens the phone's messages app (to check a payment SMS)
    Each message is { from, body, date }. */
 (function () {
   var C = window.Capacitor;
@@ -49,6 +50,7 @@
     enable: function () { return Sms.requestPermission(); },
     pending: function () { return Sms.getPending().then(function (r) { return r.messages || []; }); },
     onMessage: function (fn) { return Sms.addListener('smsReceived', fn); },
+    openMessages: function () { return Sms.openMessages().catch(function () { return { opened: false }; }); },
     voice: {
       available: function () { return Voice.available().then(function (r) { return !!r.available; }).catch(function () { return false; }); },
       listen: function () { return Voice.listen().then(function (r) { return r.text || ''; }); },

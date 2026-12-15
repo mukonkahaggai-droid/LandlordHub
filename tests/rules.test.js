@@ -412,3 +412,41 @@ test("a tenant's or caretaker's phone can't stuff extra or oversized data into t
   await assertFails(c.collection('payments').doc('cpX').set({ ...cash, fromSms: true }));
   await assertSucceeds(c.collection('payments').doc('cpX').set(cash));
 });
+
+test('pay links: whoever has the code can report one waiting payment for that tenant, and nothing more', async () => {
+  const CODE = 'AbCdEfGhJkLmNpQrStUvWx', anyone = env.unauthenticatedContext().firestore();
+  const own = env.authenticatedContext(LANDLORD, { phone_number: PH.landlord }).firestore();
+  const other = env.authenticatedContext(OTHER_LANDLORD, { phone_number: PH.otherLandlord }).firestore();
+  const link = { lid: LANDLORD, tenantId: 'T1', tenancyId: 'TN1', propertyId: 'P1', first: 'Chanda', place: 'Flat 1, Kabulonga Flats', to: 'Mukonka Properties', names: ['Haggai Mukonka'], phone: '0966 123 456', owed: 5500, due: '2026-12-20', at: '2026-12-15' };
+  // Only the landlord makes links, only for their own records.
+  await assertFails(anyone.doc(`paylinks/${CODE}`).set(link));
+  await assertFails(other.doc(`paylinks/${CODE}`).set(link));
+  await assertSucceeds(own.doc(`paylinks/${CODE}`).set(link));
+  await assertFails(other.doc(`paylinks/${CODE}`).set({ ...link, lid: OTHER_LANDLORD }));
+  await assertSucceeds(own.doc(`paylinks/${CODE}`).set({ ...link, owed: 3000 }));
+  await assertFails(own.doc('paylinks/short').set(link));
+  // Anyone with the code reads that link; nobody lists them.
+  await assertSucceeds(anyone.doc(`paylinks/${CODE}`).get());
+  await assertFails(anyone.collection('paylinks').get());
+  await assertFails(anyone.doc(`paylinks/${CODE}`).delete());
+
+  const pay = { id: 'lp1', tenantId: 'T1', tenancyId: 'TN1', propertyId: 'P1', amount: 600, date: '2026-11-17', method: 'MTN MoMo', ref: '11130000001', by: 'link', byName: 'Chanda', status: 'pending', note: '', at: 1, link: CODE, sms: 'You have transferred 600.00 ZMW', sentAt: '2026-11-17 14:11', fromPhone: '', toPhone: '0977123456' };
+  const at = (id) => anyone.doc(`${L}/payments/${id}`);
+  const bad = (id, o) => assertFails(at(id).set({ ...pay, id, ...o }));
+  await bad('b1', { status: 'confirmed' });
+  await bad('b2', { receipt: 'LH-2026-0009' });
+  await bad('b3', { tenantId: 'T2' });
+  await bad('b4', { link: 'ZZZZZZZZZZZZZZZZZZZZZZ' });
+  await bad('b5', { amount: -5 });
+  await bad('b6', { sms: 'x'.repeat(801) });
+  await bad('b7', { by: 'landlord' });
+  await bad('b8', { extra: 1 });
+  await assertFails(anyone.doc(`landlords/${OTHER_LANDLORD}/payments/lp1`).set(pay));
+  await assertSucceeds(at('lp1').set(pay));
+  // Once sent it can't be read back, changed or removed from the link; the landlord confirms it.
+  await assertFails(at('lp1').get());
+  await assertFails(at('lp1').set({ ...pay, amount: 9000 }));
+  await assertFails(at('lp1').delete());
+  await assertFails(at('pay1').set({ ...pay, id: 'pay1' }));
+  await assertSucceeds(own.doc(`${L}/payments/lp1`).update({ status: 'confirmed', receipt: 'LH-2026-0010' }));
+});

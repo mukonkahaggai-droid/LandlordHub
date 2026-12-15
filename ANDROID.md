@@ -62,7 +62,7 @@ A tenant using the Android app can turn on **Account → Rent paid by MoMo or Ai
 
 - Read from the real messages: Airtel *"You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K10. Txn. ID : MP…"* and MTN *"You have transferred 1.00 ZMW to Priscilla Mubanga (260765785968) … Financial Transaction ID: …"*. Zamtel's wording is not confirmed yet: paste a real one to check it.
 - The landlord confirms because a tenant controls their own phone and could fake a message there.
-- Tests: `npm run test:sms`.
+- Tests: `npm run test:sms`, and `npm run test:reader` (290 pop-ups built from the real wording: amounts, names, IDs, messy line breaks and spaces, and messages that must be ignored).
 
 ## Rent reminders for the landlord
 
