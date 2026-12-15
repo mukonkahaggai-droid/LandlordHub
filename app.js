@@ -2845,7 +2845,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
      shows it here, so the landlord never leaves Landlord Hub. A web browser isn't allowed to read SMS, so
      there it says what to look for and compares a pasted message. */
   const canFindSms = () => !!(window.LHNative && window.LHNative.inbox);
-  let smsFound = [];
+  let smsFound = [], smsSaw = null; // smsSaw: what the phone let the app see, to explain an empty result
   /* What is being checked: a payment the tenant reported, or (id "rent:<tenant>") the tenant's rent itself, when the
      landlord looks on their own. The tenant never has to report anything. */
   function smsFor(id) {
@@ -2866,7 +2866,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   async function findRentSms(p) {
     const t = byId(state.tenants, p.tenantId), today = T().getTime();
     const from = Math.min(p.due.getTime() - 10 * 864e5, today - 14 * 864e5);
-    const all = await window.LHNative.inbox.find(from, Date.now() + 6e4);
+    const all = smsSaw = await window.LHNative.inbox.find(from, Date.now() + 6e4);
     const other = (x) => x && x.id !== t.id;
     return LH.findTenantSms({ amounts: [p.amount, p.per], phones: [t.phone, ...(t.lines || [])].filter(Boolean), names: [t.name, t.momoName].filter(Boolean),
       skip: (g) => alreadySms(g) || other(tenantByLine(g.phone && LH.cleanPhone(g.phone))) || (!g.phone && other(tenantByName(g.name))) }, all, 3);
@@ -2891,7 +2891,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       box.innerHTML = `<div class="card pad"><strong>${no ? "Landlord Hub can't look for the message" : 'Let Landlord Hub find the message?'}</strong>
         <p class="small muted mt-s">${no
           ? 'SMS is not allowed for Landlord Hub on this phone. You can allow it, or confirm the payment yourself.'
-          : 'To show your payment message here, Landlord Hub needs to read SMS. It only looks at messages from MTN MoMo, Airtel Money and Zamtel, and only when you tap Check. Your personal messages are not read, and no message is sent anywhere.'}</p>
+          : 'To show your payment message here, Landlord Hub needs to read SMS. It only looks for "money received" messages from MTN MoMo, Airtel Money and Zamtel, and only when you tap Check. Messages from people are not read, and no message is sent anywhere.'}</p>
         ${st === 'denied'
           ? `<button class="btn primary block mt" data-action="smsSettings">Open Landlord Hub settings</button><p class="small muted mt-s">Tap <strong>Permissions</strong>, then <strong>SMS</strong>, then <strong>Allow</strong>. Come back and tap Try again.</p><button class="btn block mt-s" data-action="smsRetry" data-id="${esc(id)}">Try again</button>`
           : `<button class="btn primary block mt" data-action="smsAllow" data-id="${esc(id)}">${no ? 'Ask again' : 'Continue'}</button>`}</div>${smsByHand(id)}`;
@@ -2905,7 +2905,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
            An SMS can arrive late, so the phone is asked for a few days after it too. */
         const c = payClaim(p), day = parse(p.date).getTime(), at = c.time && !wide ? new Date(c.time.replace(' ', 'T')).getTime() : NaN;
         const from = wide ? day - 864e5 : at ? at - LH.SMS_WINDOW * 6e4 - 6e4 : day;
-        smsFound = LH.findPaymentSms(c, await N.find(from, (at || day) + 4 * 864e5), { wide, used: (g) => alreadySms(g) });
+        smsSaw = await N.find(from, (at || day) + 4 * 864e5);
+        smsFound = LH.findPaymentSms(c, smsSaw, { wide, used: (g) => alreadySms(g) });
       }
     } catch (e) {
       if ((box = smsBox(id))) box.innerHTML = `<div class="banner warn">${icon('info', 'sm')}<span>Your messages couldn't be read just now.</span></div><button class="btn block mt" data-action="smsRetry" data-id="${esc(id)}">Try again</button>${smsByHand(id)}`;
@@ -2913,12 +2914,22 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     }
     smsShow(id, wide);
   }
+  // Nothing fits: say what the phone did show, so it's clear whether the message is missing or being kept from the app.
+  function smsSawHTML() {
+    const s = smsSaw; if (!s || s.total == null) return '';
+    const line = (h) => `<div class="banner warn" style="margin:12px 0 0">${icon('info', 'sm')}<span>${h}</span></div>`;
+    const set = `<button class="btn block mt" data-action="smsSettings">Open Landlord Hub settings</button>`;
+    if (!s.total) return line('<strong>This phone is not showing Landlord Hub any SMS at all.</strong> Open settings, tap Permissions, then SMS, and allow it. If it is already allowed, your phone may be blocking it.') + set;
+    if (!s.newest) return line(`<strong>Landlord Hub can see ${s.total} SMS on this phone, but none of them is a payment message.</strong> If you can see one in your messages app, the phone is hiding it. On Xiaomi, Redmi and POCO phones, look under Other permissions and allow <strong>Notification SMS</strong> or <strong>Service SMS</strong>.`) + set;
+    const d = new Date(s.newest.date), z = (n) => String(n).padStart(2, '0');
+    return line(`The newest payment message Landlord Hub can see is from <strong>${esc(s.newest.from)}</strong>, ${z(d.getHours())}:${z(d.getMinutes())} on ${fmtDay(d)}.${s.length ? ` It looked at ${s.length} around this time, and none was for this payment.` : ''}`);
+  }
   function smsShow(id, wide) {
     const p = smsFor(id), box = smsBox(id); if (!p || !box) return;
     const c = p.draft ? null : payClaim(p);
     const t = byId(state.tenants, p.tenantId), who = esc(t ? first(t.name) : 'the tenant');
     if (!smsFound.length) {
-      box.innerHTML = `<div class="card pad"><strong>No matching message found</strong><p class="small muted mt-s">There is no other message from MTN MoMo, Airtel Money or Zamtel on this phone ${p.draft ? `for ${money(p.amount)}${p.per !== p.amount ? ` or ${money(p.per)}` : ''}, or from ${who}'s number or name, since ${fmtDay(new Date(Math.min(p.due.getTime() - 10 * 864e5, T().getTime() - 14 * 864e5)))}` : `for ${money(p.amount)} ${wide ? 'from the day before to the day after' : c.time ? `within ${LH.SMS_WINDOW} minutes of ${esc(whenText(c.time))}, when ${who} says they paid` : `on ${fmtDay(parse(p.date))}, the day ${who} says they paid`}`}. It may be on another phone or SIM, not have arrived yet, or have been deleted.</p><button class="btn block mt" data-action="smsRetry" data-id="${esc(id)}">Look again</button>${!p.draft && !wide ? `<button class="btn ghost block mt-s" data-action="smsWide" data-id="${esc(id)}">Look at the days around it</button>` : ''}</div>${smsByHand(id)}`;
+      box.innerHTML = `<div class="card pad"><strong>No matching message found</strong><p class="small muted mt-s">There is no other message from MTN MoMo, Airtel Money or Zamtel on this phone ${p.draft ? `for ${money(p.amount)}${p.per !== p.amount ? ` or ${money(p.per)}` : ''}, or from ${who}'s number or name, since ${fmtDay(new Date(Math.min(p.due.getTime() - 10 * 864e5, T().getTime() - 14 * 864e5)))}` : `for ${money(p.amount)} ${wide ? 'from the day before to the day after' : c.time ? `within ${LH.SMS_WINDOW} minutes of ${esc(whenText(c.time))}, when ${who} says they paid` : `on ${fmtDay(parse(p.date))}, the day ${who} says they paid`}`}. It may be on another phone or SIM, not have arrived yet, or have been deleted.</p>${smsSawHTML()}<button class="btn block mt" data-action="smsRetry" data-id="${esc(id)}">Look again</button>${!p.draft && !wide ? `<button class="btn ghost block mt-s" data-action="smsWide" data-id="${esc(id)}">Look at the days around it</button>` : ''}</div>${smsByHand(id)}`;
       return;
     }
     box.innerHTML = smsFound.map((m, i) => {
@@ -2929,7 +2940,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       const head = used ? ['overdue', 'x', 'Already recorded'] : { match: ['paid', 'check', 'This matches'], unsure: ['partial', 'info', 'Check this before you confirm'], differs: ['partial', 'info', p.draft ? 'Same amount, but from someone else' : 'Same amount, but not the same details'] }[v];
       // Written in by hand earlier, so with no transaction ID to compare.
       const twin = p.draft && state.payments.find((x) => x.tenantId === p.tenantId && x.status === 'confirmed' && Math.abs(x.amount - m.got.amount) < 0.005 && Math.abs(LH.daysBetween(parse(x.date), parse(m.got.date))) <= 1);
-      return `<div class="card pad sms-card"><div class="between"><strong>${esc(LH.wallet(m.got.net))}</strong><span class="small muted">${fmtDay(d)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}</span></div>
+      return `<div class="card pad sms-card"><div class="between"><strong>${esc(LH.wallet(m.got.net))}</strong><span class="small muted">${/^\d+$/.test(m.from) ? `from ${esc(m.from)} · ` : ''}${fmtDay(d)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}</span></div>
         <div class="sms-body">${esc(m.body)}</div>
         ${(m.also || []).map((b) => `<details class="mt-s"><summary class="small">Show the second message for this payment</summary><div class="sms-body mt-s">${esc(b)}</div></details>`).join('')}
         <div class="pay-verdict ${head[0]}">${icon(head[1], 'sm')}<strong>${head[2]}</strong></div>

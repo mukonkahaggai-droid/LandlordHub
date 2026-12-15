@@ -9,7 +9,8 @@
      LHNative.pending()       → [messages]    payments that arrived while the app was closed
      LHNative.onMessage(fn)                   called when one arrives while the app is open
      LHNative.inbox           the landlord's Check button: state() / allow() → 'granted' | 'prompt' | 'denied'…,
-                              find(from, to) → [messages] (networks' "money received" SMS only), settings()
+                              find(from, to) → [messages] ("money received" SMS only, never from a person's number),
+                              with .total (SMS the phone lets the app see) and .newest ({ from, date }), settings()
    Each message is { from, body, date }. */
 (function () {
   var C = window.Capacitor;
@@ -55,7 +56,7 @@
     inbox: {
       state: function () { return Sms.inboxStatus().then(function (r) { return r.state; }); },
       allow: function () { return Sms.allowInbox().then(function (r) { return r.state; }); },
-      find: function (from, to) { return Sms.findPayments({ from: from, to: to }).then(function (r) { return r.messages || []; }); },
+      find: function (from, to) { return Sms.findPayments({ from: from, to: to }).then(function (r) { var m = r.messages || []; m.total = r.total; m.newest = r.newest; return m; }); },
       settings: function () { return Sms.openAppSettings(); },
     },
     voice: {

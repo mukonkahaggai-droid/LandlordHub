@@ -614,12 +614,23 @@
     return { verdict, checks };
   };
   /* The networks' "money received" SMS on the landlord's phone ({ from, body, date in ms }), read and ready to
-     compare. Only from Airtel Money, MTN MoMo and Zamtel themselves. Airtel and MTN can send two messages for one
+     compare. Only from Airtel Money, MTN MoMo and Zamtel: by the sender's name, or by their exact wording when the
+     phone shows another name or a short code. Airtel and MTN can send two messages for one
      payment, with the same transaction ID: they are kept together, the one naming the sender first. */
+  // Which network wrote this, by its fixed wording and transaction ID? For when the phone shows another sender name.
+  LH.formatNet = function (body) {
+    const s = String(body || '').replace(/\s+/g, ' ').trim();
+    if (/^(?:y\s?['’`]?\s?ello(?:w)?\b[\s.,!:;-]*)?you have received (?:ZMW|K)\s?[\d,.]+ from .*mobile money account.*Financial Transaction ID:\s*\d{6,}/i.test(s)) return 'MTN';
+    if (/^(?:you have|money) received (?:ZMW|K)\s?[\d,.]+ from .*\b(?:TID|Txn\.? ID)\s*:\s*[A-Z]{2}\d{6}\.\d{4}\.[A-Z0-9]+/i.test(s)) return 'Airtel';
+    if (/^dear .*you have received (?:ZMW|K)\s?[\d,.]+ from .*under Txn ID:\s*[A-Z0-9]{6,}/i.test(s)) return 'Zamtel';
+    return null;
+  };
+  // A person's phone number is never a network, whatever the message says.
+  const smsNet = (m) => LH.senderNet(m.from) || (/[a-z]/i.test(m.from || '') || /^\s*\d{2,6}\s*$/.test(m.from || '') ? LH.formatNet(m.body) : null);
   const readInbox = (messages) => {
     const two = (n) => String(n).padStart(2, '0'), byRef = {}, out = [], seen = new Set();
     (messages || []).forEach((m) => {
-      const net = LH.senderNet(m.from);
+      const net = smsNet(m);
       if (!net || seen.has(m.body) || !/\b(you have received|money received)\b/i.test(String(m.body).replace(/\s+/g, ' '))) return;
       seen.add(m.body);
       const got = LH.readMoneyText(m.body);

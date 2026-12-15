@@ -107,8 +107,16 @@ check('Two tenants, same amount, minutes apart: the name decides; without one th
   assert.strictEqual(two.length, 2); two.forEach((x) => assert.strictEqual(x.result.verdict, 'unsure'));
   assert.strictEqual(LH.findPaymentSms(none, [...box, other], { used: (g) => g.ref === '11000000009' }).length, 1);
 });
-check('Only Airtel, MTN and Zamtel senders; never a phone number or another company', () => {
-  ['+260977000333', 'Zanaco', 'RUTH', ''].forEach((from) => assert.strictEqual(LH.findPaymentSms(ruth(), [{ from, body: bodyOf('airtelToMtn'), date: ms('2026-12-13T13:40:50') }]).length, 0));
+check('Never from a phone number, and never another company with its own wording', () => {
+  ['+260977000333', '0977000333', ''].forEach((from) => assert.strictEqual(LH.findPaymentSms(ruth(), [{ from, body: bodyOf('airtelToMtn'), date: ms('2026-12-13T13:40:50') }]).length, 0));
+  assert.strictEqual(LH.findPaymentSms(ruth(), [{ from: 'Zanaco', body: 'You have received ZMW 30.00 from Ruth Tembo. Ref 8812345.', date: ms('2026-12-13T13:40:50') }]).length, 0);
+});
+check('A network message under another sender name or a short code is known by its exact wording', () => {
+  const as = (k, from) => [{ from, body: bodyOf(k), date: ms(SMS[k][2]) }];
+  const nets = { bankToAirtel: 'Airtel', bankToAirtel2: 'Airtel', mtnToAirtel: 'Airtel', airtelToAirtel: 'Airtel', airtelToMtn: 'MTN', airtelToMtn2: 'MTN', mtnToMtn: 'MTN', toZamtel: 'Zamtel' };
+  for (const k in nets) { assert.strictEqual(LH.formatNet(bodyOf(k)), nets[k], k); const g = read(bodyOf(k)); for (const from of ['115', 'AM']) assert.strictEqual(LH.findPaymentSms({ amount: g.amount, time: g.time, date: g.date }, as(k, from)).length, 1, k + from); }
+  ['+260977000333', '0977000333', '977000333'].forEach((f) => assert.strictEqual(LH.findPaymentSms(ruth(), as('airtelToMtn', f)).length, 0));
+  ['You have received K500 from John, please confirm', 'You have received ZMW 30.00 in your bank account. Ref: 12345678'].forEach((t) => assert.strictEqual(LH.formatNet(t), null));
 });
 check('Zamtel sent: the ID has letters only, the date is day first', () => has(read('You have sent ZMW 45.00 to John Phiri - 955000111 on 04-11-2026 22:57:02 under Txn ID: BBTGXXLP.'), { kind: 'sent', amount: 45, ref: 'BBTGXXLP', time: '2026-11-04 22:57' }));
 

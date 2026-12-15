@@ -43,6 +43,13 @@ final class SmsStore {
         return TRUSTED_SENDER.matcher(f).find();
     }
 
+    /** Check only: a sender that isn't a person's number: a name, or a short code such as 115. */
+    static boolean canBeNetwork(String from) {
+        if (from == null) return false;
+        String f = from.trim();
+        return f.matches(".*[A-Za-z].*") || f.matches("[0-9]{2,6}");
+    }
+
     // Money SENT, read on a tenant's phone: "You have sent Money to …", "You have transferred 1.00 ZMW to …".
     private static final Pattern SENT_OUT = Pattern.compile("(?i)\\b(you have sent|you have transferred|you have paid|sent to|transferred to|money sent)\\b");
     private static final Pattern NOT_RENT = Pattern.compile("(?i)\\b(you have received|money received|airtime|bundle|withdraw|cash ?out)\\b");

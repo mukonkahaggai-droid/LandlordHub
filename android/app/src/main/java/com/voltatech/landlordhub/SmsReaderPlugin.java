@@ -120,8 +120,11 @@ public class SmsReaderPlugin extends Plugin {
 
     /**
      * "Money received" SMS between two times, for the landlord's Check button. The search itself only asks
-     * for messages from MoMo / MTN / Airtel / Zamtel senders, so personal messages are never read. Nothing
-     * is stored or sent anywhere: the app compares them on the phone and shows the ones that fit.
+     * for messages worded that way, and leaves out anything sent from a person's phone number, so personal
+     * messages are never passed on. Nothing is stored or sent anywhere: the app compares them on the phone.
+     * The networks' sender name differs between phones ("AirtelMoney", "115" …), so core.js decides which
+     * network wrote a message. Also returned, to explain an empty result: total (how many SMS this phone lets
+     * the app see; only counted) and newest ({ from, date } of the latest money message, at any time).
      */
     @PluginMethod
     public void findPayments(PluginCall call) {
@@ -129,25 +132,42 @@ public class SmsReaderPlugin extends Plugin {
         final long from = call.getLong("from", 0L), to = call.getLong("to", Long.MAX_VALUE);
         getBridge().execute(() -> {
             JSArray out = new JSArray();
+            JSObject r = new JSObject();
+            Uri sms = Telephony.Sms.CONTENT_URI; // not only Inbox: some phones file network messages in their own folder
+            String in = Telephony.Sms.TYPE + " NOT IN (2,3,4,5,6)"; // never what the landlord wrote
+            String money = in + " AND (" + Telephony.Sms.BODY + " LIKE ? OR " + Telephony.Sms.BODY + " LIKE ?)";
             String[] cols = { Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE };
-            String who = Telephony.Sms.ADDRESS + " LIKE ?";
-            String where = Telephony.Sms.DATE + " BETWEEN ? AND ? AND (" + who + " OR " + who + " OR " + who + " OR " + who + " OR " + who + ")";
-            String[] args = { String.valueOf(from), String.valueOf(to), "%momo%", "%mtn%", "%airtel%", "%zamtel%", "%kwacha%" };
-            try (Cursor c = getContext().getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI, cols, where, args, Telephony.Sms.DATE + " DESC")) {
-                while (c != null && c.moveToNext() && out.length() < 300) {
-                    String sender = c.getString(0), body = c.getString(1);
-                    if (!SmsStore.isTrustedSender(sender) || !SmsStore.isReceipt(body)) continue;
-                    JSObject m = new JSObject();
-                    m.put("from", sender);
-                    m.put("body", body);
-                    m.put("date", c.getLong(2));
-                    out.put(m);
+            String newest = Telephony.Sms.DATE + " DESC", a = "%you have%received%", b = "%money%received%";
+            try {
+                try (Cursor c = getContext().getContentResolver().query(sms, cols, money + " AND " + Telephony.Sms.DATE + " BETWEEN ? AND ?",
+                        new String[] { a, b, String.valueOf(from), String.valueOf(to) }, newest)) {
+                    while (c != null && c.moveToNext() && out.length() < 300) {
+                        String sender = c.getString(0), body = c.getString(1);
+                        if (!SmsStore.canBeNetwork(sender) || !SmsStore.isReceipt(body)) continue;
+                        JSObject m = new JSObject();
+                        m.put("from", sender);
+                        m.put("body", body);
+                        m.put("date", c.getLong(2));
+                        out.put(m);
+                    }
+                }
+                try (Cursor c = getContext().getContentResolver().query(sms, new String[] { Telephony.Sms._ID }, in, null, null)) {
+                    r.put("total", c == null ? 0 : c.getCount());
+                }
+                try (Cursor c = getContext().getContentResolver().query(sms, cols, money, new String[] { a, b }, newest)) {
+                    for (int i = 0; c != null && c.moveToNext() && i < 200; i++) {
+                        if (!SmsStore.canBeNetwork(c.getString(0)) || !SmsStore.isReceipt(c.getString(1))) continue;
+                        JSObject n = new JSObject();
+                        n.put("from", c.getString(0));
+                        n.put("date", c.getLong(2));
+                        r.put("newest", n);
+                        break;
+                    }
                 }
             } catch (Exception e) {
                 call.reject("Could not read the messages", "FAILED", e);
                 return;
             }
-            JSObject r = new JSObject();
             r.put("messages", out);
             call.resolve(r);
         });
