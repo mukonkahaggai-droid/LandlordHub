@@ -336,7 +336,9 @@
     for (const raw of parts) {
       const s = raw.replace(/\s+/g, ' ');
       if (!/receiv|credited|deposit/i.test(s)) continue;              // only money coming in
-      if (/\b(you have sent|sent to|you paid|payment to|withdraw|airtime|bundle)\b/i.test(s)) continue;
+      // What the sender typed ("Reason: Airtime", "Message from sender: …") says nothing about what kind of message it is.
+      const own = s.replace(/\b(Reason|Message from sender)\s*:.*?(?=\b(?:Financial Transaction|Money received|Dial|TID)\b|$)/gi, ' ');
+      if (/\b(you have sent|sent to|you paid|payment to|withdraw|airtime|bundle)\b/i.test(own)) continue;
       // Amount: the first ZMW/K figure that isn't a balance or a fee.
       let amount = null;
       const re = /(?:ZMW|ZK|K)\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi; let m;
@@ -354,7 +356,13 @@
       const ph = fromPart.match(FULL) || fromPart.match(BARE) || s.match(FULL);
       const phone = ph ? LH.cleanPhone(ph[0]) : null;
       const nm = s.match(/from\s+(?:[+0-9 ()]{9,}\s*)?([A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+){0,3})/);
-      const name = nm ? nm[1].replace(/(\s+(On|At|Ref|Txn|Transaction|Your|New|Amount|ZMW))+$/i, '').trim() : null;
+      let name = nm ? nm[1].replace(/(\s+(On|At|Ref|Txn|Transaction|Your|New|Amount|ZMW))+$/i, '').trim() : null;
+      // Airtel / Zamtel → MTN: "from Airtel NFS - Ruth Tembo (XXXXXXX0333)", or just "from AIRTEL NFS".
+      const viaNfs = s.match(/\bfrom\s+(?:[A-Za-z]+\s+)?NFS\b(?:\s*-\s*([A-Za-z][A-Za-z' -]*[A-Za-z]))?/i);
+      if (viaNfs) name = viaNfs[1] ? viaNfs[1].trim() : null;
+      // Zamtel: "from mary banda - 970000444 on 04-11-2026 …" (small letters, number after the name).
+      const zam = s.match(/\bfrom\s+([A-Za-z][A-Za-z' ]*[A-Za-z])\s+-\s+\+?\d{9,12}\b/i);
+      if (zam) name = zam[1].trim();
       const id = s.match(/(?:Transaction\s*ID|Trans\.?\s*ID|Txn\.?\s*ID|TID|Financial Transaction Id|Ref(?:erence)?)[:.\s#]*([A-Z0-9][A-Z0-9.\-]{4,})/i);
       const dt = s.match(/(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
       let date = null;
@@ -363,7 +371,7 @@
         else { const y = dt[6].length === 2 ? '20' + dt[6] : dt[6]; date = `${y}-${String(dt[5]).padStart(2, '0')}-${String(dt[4]).padStart(2, '0')}`; }
       }
       // Which wallet received it: named in the message, otherwise the app uses the landlord's own network.
-      const net = /airtel/i.test(s) ? 'Airtel' : /zamtel|kwacha/i.test(s) ? 'Zamtel' : /mtn|momo/i.test(s) ? 'MTN' : null;
+      const net = /financial transaction id|momo from mtn/i.test(s) ? 'MTN' : /airtel/i.test(s) ? 'Airtel' : /zamtel|kwacha/i.test(s) ? 'Zamtel' : /mtn|momo/i.test(s) ? 'MTN' : null;
       out.push({ raw, amount, phone, name, ref: id ? id[1].replace(/\.$/, '') : null, date, net });
     }
     return out;
@@ -472,7 +480,8 @@
     // Transaction ID (cut at the next sentence: "N10003.Your" → "N10003").
     const idm = s.match(/(?:Financial Transaction I[Dd]|Transaction\s*I[Dd]|Trans\.?\s*I[Dd]|Txn\.?\s*I[Dd]|TID|Ref(?:erence)?)\s*[:#.]?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-]{3,})/i);
     let ref = null;
-    if (idm) { const parts = idm[1].split('.'); const keep = []; for (const p of parts) { if (!p || !/\d/.test(p)) break; keep.push(p); } ref = (keep.join('.') || '').toUpperCase() || null; } // IDs are capitals; some phones show pop-ups in small letters
+    if (idm) { const parts = idm[1].split('.'); const keep = []; for (const p of parts) { if (!p || !/\d/.test(p)) break; keep.push(p); } ref = (keep.join('.') || '').toUpperCase() || null; }
+    if (!ref) { const z = s.match(/\b(?:Txn|Trans|Transaction)\.?\s*I[Dd]\s*:\s*([A-Z]{6,14})\b/); if (z) ref = z[1]; } // Zamtel: "Txn ID: BBTGXXLP" // IDs are capitals; some phones show pop-ups in small letters
     const dt = s.match(/(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
     const date = dt ? (dt[1] ? `${dt[1]}-${dt[2]}-${dt[3]}` : `${dt[6]}-${String(dt[5]).padStart(2, '0')}-${String(dt[4]).padStart(2, '0')}`) : null;
     return { amount, toName: name, toPhone: ph ? LH.cleanPhone(ph[0]) : null, ref, date };
@@ -504,20 +513,28 @@
        MTN sent:        "You have transferred 1.00 ZMW to … at 2026-11-11 19:45:21 … Financial Transaction ID: 11000000001"
        Airtel received: "You have received ZMW 126.00 from 770000222 JOHN PHIRI.… TID: PP261116.1211.B10001."
        MTN received:    "Yello.You have received ZMW 1100.00 from Peter Zulu on your mobile money account at 2026-11-17 11:22:15…"
+       MTN via NFS:     "Yello.You have received ZMW 30.00 from Airtel NFS - Ruth Tembo (XXXXXXX0333) … at 2026-12-13T13:40:44.830.
+                         Message from sender: MP261213.1340.H10003. Financial Transaction ID: 11000000003" (MP… is the sender's own Airtel ID),
+                         and again as "… from AIRTEL NFS  on your mobile money account at …" with the same Financial Transaction ID
+       Zamtel received: "Dear JOHN PHIRI, you have received ZMW 45.00 from mary banda - 970000444 on 04-11-2026 22:57:02 under Txn ID: BBTGXXLP.…"
+       Airtel, other networks and banks: "You have received K155 from RUTH TEMBO. Txn. ID: CI261213.1317.G10001. Reason: …", with a second one:
        Airtel via NFS:  "Money received ZMW 600.00 from 0245971 NFS SETTLEMENT ACCOUNT.… TID: CI261117.1413.J10002"
      Every Airtel ID carries its date and time: MP261210.1039 = 2026-12-10 10:39. */
-  // "YYYY-MM-DD HH:MM" from an MTN "at 2026-11-17 11:22:15", or from an Airtel ID "CI261117.1413.…".
+  // "YYYY-MM-DD HH:MM" from a Zamtel "on 04-11-2026 22:57:02", an MTN "at 2026-11-17 11:22:15", or from an Airtel ID "CI261117.1413.…".
   LH.smsTime = function (text) {
     const s = String(text || '');
     let m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/);
     if (m) return `${m[1]}-${m[2]}-${m[3]} ${m[4].padStart(2, '0')}:${m[5]}`;
     m = s.match(/\b[A-Z]{2}(\d{2})(\d{2})(\d{2})\.(\d{2})(\d{2})\.[A-Z0-9]+/i);
     if (m && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31 && +m[4] < 24 && +m[5] < 60) return `20${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+    m = s.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})\s+(?:at\s+)?(\d{1,2}):(\d{2})/);
+    if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')} ${m[4].padStart(2, '0')}:${m[5]}`;
     return null;
   };
   // The network that wrote a message, from its wording or the shape of its transaction ID.
   LH.textNet = function (text, ref) {
     const s = String(text || '');
+    if (/financial transaction id|momo from mtn/i.test(s)) return 'MTN'; // it may also say "from Airtel NFS"
     if (/\bairtel\b/i.test(s) || /^[A-Z]{2}\d{6}\.\d{4}\./i.test(ref || '')) return 'Airtel';
     if (/\b(momo|mtn)\b|y\s?['’`]?\s?ello|financial transaction id/i.test(s)) return 'MTN';
     if (/zamtel|kwacha/i.test(s)) return 'Zamtel';
@@ -537,10 +554,27 @@
     if (!got) return null;
     const time = LH.smsTime(s);
     return { kind: 'received', amount: got.amount, ref: got.ref || null, date: got.date || (time && time.slice(0, 10)), time,
-      net: got.net || LH.textNet(s, got.ref), name: nfs ? null : got.name || null, phone: nfs ? null : got.phone || null, nfs };
+      net: got.net || LH.textNet(s, got.ref), name: got.name || null, phone: got.phone || null, nfs,
+      tail: (s.match(/\(X{3,}(\d{3,4})\)/i) || [])[1] || null, // "(XXXXXXX0333)": the end of the sender's number
+      senderRef: ((s.match(/Message from sender:\s*([A-Z]{2}\d{6}\.\d{4}\.[A-Z0-9]+)/i) || [])[1] || '').toUpperCase() || null };
   };
   const minutes = (t) => { const m = String(t || '').match(/^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?/); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)) / 60000 : null; };
-  /* claim: what the tenant sent { amount, time, date, ref, net, fromPhone }.
+  LH.SMS_WINDOW = 30; // minutes between what the tenant says and the message on the landlord's phone
+  // Two names for one person: every word of the shorter is in the longer ("Mary Phiri", "PHIRI MARY GRACE").
+  const nameFits = (a, b) => {
+    const words = (x) => String(x || '').toLowerCase().replace(/[^a-z' -]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+    const x = words(a), y = words(b), few = x.length < y.length ? x : y, all = few === x ? y : x;
+    return few.length > 1 && few.every((w) => all.includes(w));
+  };
+  // Does the message name this tenant? ok: true yes · false someone else · null it doesn't say.
+  const senderOf = (got, names, phones) => {
+    if (got.phone && phones.some((x) => LH.cleanPhone(x) === LH.cleanPhone(got.phone))) return { ok: true, text: 'Sent from their number' };
+    if (got.name && names.some((x) => nameFits(x, got.name))) return { ok: true, text: `Sent by ${got.name}` };
+    if (got.tail && phones.some((x) => LH.cleanPhone(x).endsWith(got.tail))) return { ok: true, text: `Sent from a number ending ${got.tail}, like theirs` };
+    if (got.name || got.phone) return { ok: false, text: `Sent by ${got.name || LH.prettyPhone(got.phone)}, not a name or number you have for them` };
+    return { ok: null, text: got.nfs ? 'Came through NFS from another network, so no sender name or number' : 'The message does not say who sent it' };
+  };
+  /* claim: what the tenant sent { amount, time, date, ref, net, fromPhone, names, phones }.
      got:   the landlord's received message, from LH.readMoneyText.
      → { verdict: 'match' | 'differs' | 'unsure', checks: [{ what, ok: true | false | null, text }] } */
   LH.matchPayment = function (claim, got) {
@@ -552,72 +586,93 @@
     }
     const amtOk = Math.abs(Number(claim.amount) - Number(got.amount)) < 0.005;
     checks.push({ what: 'amount', ok: amtOk, text: amtOk ? `Same amount, ${LH.money(got.amount)}` : `Amount differs: they sent ${LH.money(claim.amount)}, you got ${LH.money(got.amount)}` });
+    // The same ID on both messages settles it: on one network, or the sender's Airtel ID that MTN passes on.
+    const up = (x) => String(x || '').toUpperCase();
+    let refOk = null;
+    if (claim.ref && got.senderRef && claim.net === 'Airtel') refOk = up(claim.ref) === up(got.senderRef);
+    else if (claim.ref && got.ref && claim.net && claim.net === got.net && !got.nfs) refOk = up(claim.ref) === up(got.ref);
+    if (refOk !== null) checks.push({ what: 'ref', ok: refOk, text: refOk ? 'Same transaction ID' : 'Different transaction ID' });
     let timeOk = null;
     const a = minutes(claim.time), b = minutes(got.time);
     if (claim.time && got.time && a !== null && b !== null) {
       const gap = Math.abs(a - b);
-      timeOk = gap <= 20 ? true : gap <= 180 ? null : false;
-      checks.push({ what: 'time', ok: timeOk, text: gap <= 20 ? (gap <= 1 ? 'Same time' : `Times ${gap} minutes apart`) : gap <= 180 ? `Times ${Math.round(gap / 6) / 10} hours apart` : `Different times: ${claim.time} and ${got.time}` });
+      timeOk = gap <= LH.SMS_WINDOW ? true : gap <= 180 || refOk ? null : false;
+      checks.push({ what: 'time', ok: timeOk, text: gap <= 1 ? 'Same time' : gap < 60 ? `Times ${gap} minutes apart` : gap <= 180 ? `Times ${Math.round(gap / 6) / 10} hours apart` : `Different times: ${claim.time} and ${got.time}` });
     } else {
       const da = claim.date || (claim.time && claim.time.slice(0, 10)), db = got.date || (got.time && got.time.slice(0, 10));
-      if (da && db) { const gap = Math.abs(minutes(da) - minutes(db)) / 1440; timeOk = gap === 0 ? null : gap <= 1 ? null : false; checks.push({ what: 'time', ok: timeOk, text: gap === 0 ? 'Same day (no time to compare)' : gap <= 1 ? 'A day apart' : `Different days: ${da} and ${db}` }); }
+      if (da && db) { const gap = Math.abs(minutes(da) - minutes(db)) / 1440; timeOk = gap <= 1 || refOk ? null : false; checks.push({ what: 'time', ok: timeOk, text: gap === 0 ? 'Same day (no time to compare)' : gap <= 1 ? 'A day apart' : `Different days: ${da} and ${db}` }); }
     }
-    let refOk = null;
-    if (claim.ref && got.ref && claim.net && got.net && claim.net === got.net) {
-      refOk = String(claim.ref).toUpperCase() === String(got.ref).toUpperCase();
-      checks.push({ what: 'ref', ok: refOk, text: refOk ? 'Same transaction ID' : 'Different transaction ID' });
-    }
-    if (got.nfs) checks.push({ what: 'sender', ok: null, text: 'Came through NFS from another network, so no sender name or number' });
-    else if (got.phone && claim.fromPhone) {
-      const same = LH.cleanPhone(got.phone) === LH.cleanPhone(claim.fromPhone);
-      checks.push({ what: 'sender', ok: same ? true : null, text: same ? 'Sent from the number they gave' : `Sent from ${got.phone}, not the number they gave` });
+    const names = (claim.names || []).filter(Boolean), phones = [claim.fromPhone, ...(claim.phones || [])].filter(Boolean);
+    let who = null;
+    if (names.length || phones.length || got.nfs) {
+      const w = names.length || phones.length ? senderOf(got, names, phones) : senderOf({ nfs: true }, [], []);
+      who = w.ok; checks.push({ what: 'sender', ok: w.ok === true ? true : null, text: w.text });
     }
     const bad = checks.some((c) => c.ok === false);
-    const verdict = bad ? 'differs' : amtOk && (timeOk === true || refOk === true) ? 'match' : 'unsure';
+    // Someone else's name on it isn't wrong (a relative may pay), but the landlord should look.
+    const verdict = bad ? 'differs' : amtOk && (refOk === true || (timeOk === true && who !== false)) ? 'match' : 'unsure';
     return { verdict, checks };
   };
-  /* Check in the Android app: of the networks' messages on the landlord's phone ({ from, body, date in ms }),
-     the ones for the claimed amount, best first. The name isn't used to find them, because a payment
-     between networks may not carry the tenant's name. A message without a time uses when it arrived. */
-  LH.findPaymentSms = function (claim, messages, max) {
-    const two = (n) => String(n).padStart(2, '0');
-    const rank = { match: 0, unsure: 1, differs: 2 };
-    const at = minutes(claim.time || claim.date);
-    const seen = new Set();
-    return (messages || []).map((m) => {
-      const got = LH.readMoneyText(m.body);
-      if (!got || got.kind !== 'received' || Math.abs(got.amount - claim.amount) >= 0.005 || seen.has(m.body)) return null;
+  /* The networks' "money received" SMS on the landlord's phone ({ from, body, date in ms }), read and ready to
+     compare. Only from Airtel Money, MTN MoMo and Zamtel themselves. Airtel and MTN can send two messages for one
+     payment, with the same transaction ID: they are kept together, the one naming the sender first. */
+  const readInbox = (messages) => {
+    const two = (n) => String(n).padStart(2, '0'), byRef = {}, out = [], seen = new Set();
+    (messages || []).forEach((m) => {
+      const net = LH.senderNet(m.from);
+      if (!net || seen.has(m.body) || !/\b(you have received|money received)\b/i.test(String(m.body).replace(/\s+/g, ' '))) return;
       seen.add(m.body);
+      const got = LH.readMoneyText(m.body);
+      if (!got || got.kind !== 'received') return;
       const d = new Date(m.date);
-      got.net = LH.senderNet(m.from) || got.net;
+      got.net = net;
       if (!got.time) { got.time = `${LH.iso(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; got.date = got.date || LH.iso(d); }
-      return { from: m.from, body: m.body, date: m.date, got, result: LH.matchPayment(claim, got), gap: at === null ? 0 : Math.abs(minutes(got.time) - at) };
-    }).filter(Boolean).sort((a, b) => rank[a.result.verdict] - rank[b.result.verdict] || a.gap - b.gap).slice(0, max || 3);
+      const x = { from: m.from, body: m.body, date: m.date, got, also: [] };
+      const key = got.ref && `${net}|${got.ref.toUpperCase()}|${got.amount}`, y = key && byRef[key];
+      if (!y) { if (key) byRef[key] = x; out.push(x); return; }
+      const better = !(y.got.name || y.got.phone) && (got.name || got.phone);
+      y.also.push(better ? y.body : x.body);
+      const g = better ? got : y.got, o = better ? y.got : got;
+      if (better) { y.body = x.body; y.from = x.from; y.date = x.date; }
+      y.got = Object.assign({}, g, { tail: g.tail || o.tail, senderRef: g.senderRef || o.senderRef, nfs: g.nfs || o.nfs });
+    });
+    return out;
+  };
+  /* Check in the Android app: the message for a payment the tenant reported. Same amount, and within 30 minutes of
+     when they paid (or the very same transaction ID). Then, the first of these that finds any:
+       1. the same transaction ID   2. the tenant's own name or number   3. amount and time alone
+     If two or more are left, none is called a match: the landlord chooses.
+     o.used(got) → true when a message already paid another rent. o.wide: the day before to the day after instead. */
+  LH.findPaymentSms = function (claim, messages, o) {
+    const opt = o || {}, rank = { match: 0, unsure: 1, differs: 2 };
+    const at = minutes(claim.time), day = minutes(claim.date || String(claim.time || '').slice(0, 10));
+    const ok = (x, what) => x.result.checks.some((c) => c.what === what && c.ok === true);
+    let list = readInbox(messages).filter((x) => Math.abs(x.got.amount - claim.amount) < 0.005).map((x) => {
+      const t = minutes(x.got.time), days = day === null ? 0 : Math.abs(minutes(x.got.time.slice(0, 10)) - day) / 1440;
+      const result = LH.matchPayment(claim, x.got), gap = at === null ? days * 1440 : Math.abs(t - at);
+      return Object.assign(x, { result, gap, near: opt.wide ? days <= 1 : at === null ? days === 0 : gap <= LH.SMS_WINDOW });
+    }).filter((x) => x.near || ok(x, 'ref'));
+    const only = (f) => { const some = list.filter(f); if (some.length) list = some; return some.length > 0; };
+    if (!only((x) => ok(x, 'ref')) && !opt.wide) {
+      if (opt.used) only((x) => !opt.used(x.got));
+      only((x) => x.result.verdict !== 'differs');
+      only((x) => ok(x, 'sender'));
+    }
+    if (list.length > 1) list.forEach((x) => { if (x.result.verdict === 'match' && !ok(x, 'ref')) { x.result.verdict = 'unsure'; x.result.checks.push({ what: 'many', ok: null, text: `${list.length} messages fit. Choose the right one` }); } });
+    return list.sort((a, b) => rank[a.result.verdict] - rank[b.result.verdict] || a.gap - b.gap).slice(0, opt.max || 3);
   };
   /* The landlord looks for a tenant's rent without the tenant reporting anything.
      q: { amounts: [what they may have paid], phones: [their lines], names: [their names], skip(got) → true to leave one out }.
-     Kept: the same amount, or any amount from their own line or name (a part payment). Through NFS no sender is
-     shown, so those rest on the amount and the landlord's own look at the time. */
+     Kept: the same amount, or any amount from their own line or name (a part payment). When the message doesn't say who
+     sent it, it rests on the amount and the landlord's own look at the time. */
   LH.findTenantSms = function (q, messages, max) {
-    const two = (n) => String(n).padStart(2, '0');
-    const rank = { match: 0, unsure: 1, differs: 2 }, seen = new Set();
-    const words = (x) => String(x || '').toLowerCase().replace(/[^a-z' -]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
-    const named = (a, b) => { const x = words(a), y = words(b), few = x.length < y.length ? x : y, all = few === x ? y : x; return few.length > 1 && few.every((w) => all.includes(w)); };
-    return (messages || []).map((m) => {
-      const got = LH.readMoneyText(m.body);
-      if (!got || got.kind !== 'received' || seen.has(m.body)) return null;
-      seen.add(m.body);
-      const d = new Date(m.date);
-      got.net = LH.senderNet(m.from) || got.net;
-      if (!got.time) { got.time = `${LH.iso(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; got.date = got.date || LH.iso(d); }
-      const amtOk = q.amounts.some((x) => Math.abs(x - got.amount) < 0.005);
-      const line = !!got.phone && q.phones.some((x) => LH.cleanPhone(x) === LH.cleanPhone(got.phone));
-      const name = !!got.name && q.names.some((x) => named(x, got.name));
-      const who = line || name ? true : got.phone || got.name ? false : null;
-      if (!(amtOk || who) || (q.skip && q.skip(got))) return null;
+    const rank = { match: 0, unsure: 1, differs: 2 };
+    return readInbox(messages).map((x) => {
+      const got = x.got, amtOk = q.amounts.some((a) => Math.abs(a - got.amount) < 0.005), w = senderOf(got, q.names, q.phones);
+      if (!(amtOk || w.ok) || (q.skip && q.skip(got))) return null;
       const checks = [{ what: 'amount', ok: amtOk ? true : null, text: amtOk ? `Same amount, ${LH.money(got.amount)}` : `${LH.money(got.amount)}, not the full ${LH.money(q.amounts[0])}` },
-        { what: 'sender', ok: who === true ? true : null, text: line ? 'Sent from their number' : name ? `Sent by ${got.name}` : who === false ? `Sent by ${got.name || LH.prettyPhone(got.phone)}, not a name or number you have for them` : got.nfs ? 'Came through NFS from another network, so no sender name or number' : 'The message does not say who sent it' }];
-      return { from: m.from, body: m.body, date: m.date, got, result: { verdict: amtOk && who ? 'match' : who === false ? 'differs' : 'unsure', checks } };
+        { what: 'sender', ok: w.ok === true ? true : null, text: w.text }];
+      return Object.assign(x, { result: { verdict: amtOk && w.ok ? 'match' : w.ok === false ? 'differs' : 'unsure', checks } });
     }).filter(Boolean).sort((a, b) => rank[a.result.verdict] - rank[b.result.verdict] || b.date - a.date).slice(0, max || 3);
   };
   // A random, unguessable code for a tenant's pay link (22 letters and digits).

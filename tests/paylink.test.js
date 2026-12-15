@@ -44,7 +44,7 @@ const inbox = [
 ];
 check('Check finds the NFS message without the tenant\'s name, closest first', () => {
   const r = LH.findPaymentSms(claim(), inbox);
-  assert.strictEqual(r.length, 2); assert.strictEqual(r[0].result.verdict, 'match'); assert.ok(r[0].body.includes('1413')); assert.strictEqual(r[1].result.verdict, 'differs');
+  assert.strictEqual(r.length, 1); assert.strictEqual(r[0].result.verdict, 'match'); assert.ok(r[0].body.includes('1413'));
 });
 check('Check reads K1,100 and K1100 as the same amount, never part of a bigger one', () => {
   assert.strictEqual(LH.findPaymentSms(claim({ amount: 1100, time: '2026-11-17 11:21', net: 'Airtel' }), inbox).length, 1);
@@ -54,6 +54,63 @@ check('Check: a message with no time in it uses when it arrived', () => {
   const r = LH.findPaymentSms(claim({ amount: 50 }), [{ from: 'Zamtel', body: 'You have received K50.00 from 0955123456.', date: ms('2026-11-17T14:15:00') }]);
   assert.strictEqual(r.length, 1); assert.strictEqual(r[0].got.net, 'Zamtel'); assert.strictEqual(r[0].result.verdict, 'match');
 });
+
+// Every "money received" wording the landlord gave (15 Dec 2026), with made-up names, numbers and IDs
+const SMS = {
+  bankToAirtel: ['AirtelMoney', 'You have received K155 from PERSONAL. Txn. ID: CI261213.1317.G10001. Reason: Airtime.', '2026-12-13T13:17:20'],
+  bankToAirtel2: ['AirtelMoney', 'Money received ZMW 155.00 from 0245970 NFS SETTLEMENT ACCOUNT. Dial *115# to check balance. Deposits are free. TID: CI261213.1317.G10001', '2026-12-13T13:17:22'],
+  mtnToAirtel: ['AirtelMoney', 'You have received K30 from RUTH TEMBO. Txn. ID: CI261208.1546.B10004. Reason: Data.', '2026-12-08T15:46:20'],
+  mtnToAirtel2: ['AirtelMoney', 'Money received ZMW 30.00 from 0245970 NFS SETTLEMENT ACCOUNT. Dial *115# to check balance. Deposits are free. TID: CI261208.1546.B10004', '2026-12-08T15:46:10'],
+  airtelToAirtel: ['AirtelMoney', 'You have received ZMW 120.00 from 977000333 RUTH TEMBO.Dial *115# to check your new Bal. TID: PP261207.1401.O10002.', '2026-12-07T14:01:20'],
+  airtelToMtn: ['MoMo', 'Yello.You have received ZMW 30.00 from Airtel NFS - Ruth Tembo (XXXXXXX0333) on your mobile money account at 2026-12-13T13:40:44.830. Message from sender: MP261213.1340.H10003. Financial Transaction ID: 11000000003', '2026-12-13T13:40:50'],
+  airtelToMtn2: ['MoMo', 'Yello.You have received ZMW 30.00 from AIRTEL NFS  on your mobile money account at 2026-12-13 13:40:44. Message from sender: . Financial Transaction ID: 11000000003. Dial *115# to view balance. Thank you for using Momo from MTN.', '2026-12-13T13:40:52'],
+  mtnToMtn: ['MoMo', 'Yello.You have received ZMW 150.00 from Peter Zulu on your mobile money account at 2026-11-12 12:41:46. Message from sender: . Financial Transaction ID: 11000000004. Dial *115# to view balance. Thank you for using Momo from MTN.', '2026-11-12T12:41:50'],
+  toZamtel: ['Zamtel', 'Dear JOHN PHIRI, you have received ZMW 45.00 from ruth tembo - 977000333 on 04-11-2026 22:57:02 under Txn ID: BBTGXXLP. Your account balance is now ZMW 46.00. Manage your money smarter download the MyZamtel App today!', '2026-11-04T22:57:10'],
+};
+const box = Object.values(SMS).map(([from, body, d]) => ({ from, body, date: ms(d) }));
+const ruth = (o) => Object.assign({ amount: 30, time: '2026-12-13 13:40', date: '2026-12-13', ref: '', net: '', fromPhone: '', names: ['Ruth Tembo'], phones: ['0977000333'] }, o);
+const bodyOf = (k) => SMS[k][1];
+check('Every format: network, amount, time, ID and sender', () => {
+  has(read(bodyOf('bankToAirtel')), { amount: 155, net: 'Airtel', name: 'PERSONAL', time: '2026-12-13 13:17', ref: 'CI261213.1317.G10001' });
+  has(read(bodyOf('mtnToAirtel')), { amount: 30, net: 'Airtel', name: 'RUTH TEMBO', time: '2026-12-08 15:46' });
+  has(read(bodyOf('airtelToAirtel')), { amount: 120, net: 'Airtel', name: 'RUTH TEMBO', phone: '0977000333', time: '2026-12-07 14:01' });
+  has(read(bodyOf('airtelToMtn')), { amount: 30, net: 'MTN', name: 'Ruth Tembo', tail: '0333', senderRef: 'MP261213.1340.H10003', ref: '11000000003', time: '2026-12-13 13:40' });
+  has(read(bodyOf('airtelToMtn2')), { amount: 30, net: 'MTN', name: null, ref: '11000000003', time: '2026-12-13 13:40' });
+  has(read(bodyOf('mtnToMtn')), { amount: 150, net: 'MTN', name: 'Peter Zulu', ref: '11000000004', time: '2026-11-12 12:41' });
+  has(read(bodyOf('toZamtel')), { amount: 45, net: 'Zamtel', name: 'ruth tembo', phone: '0977000333', ref: 'BBTGXXLP', time: '2026-11-04 22:57', date: '2026-11-04' });
+});
+check('Check finds exactly one message for every format', () => {
+  const one = (c, k, also) => { const r = LH.findPaymentSms(c, box); assert.strictEqual(r.length, 1, k); assert.strictEqual(r[0].body, bodyOf(k)); assert.deepStrictEqual(r[0].also, also ? [bodyOf(also)] : []); assert.strictEqual(r[0].result.verdict, 'match', k); };
+  one(ruth(), 'airtelToMtn', 'airtelToMtn2');
+  one(ruth({ time: '2026-12-08 15:45', date: '2026-12-08' }), 'mtnToAirtel', 'mtnToAirtel2'); // the one with the name leads, whichever came first
+  one(ruth({ amount: 120, time: '2026-12-07 14:01', date: '2026-12-07' }), 'airtelToAirtel');
+  one(ruth({ amount: 150, time: '2026-11-12 12:41', date: '2026-11-12', names: ['Peter Zulu'], phones: [] }), 'mtnToMtn');
+  one(ruth({ amount: 45, time: '2026-11-04 22:57', date: '2026-11-04' }), 'toZamtel');
+});
+check('Bank transfer named PERSONAL: shown, but the landlord is told to look', () => {
+  const r = LH.findPaymentSms(ruth({ amount: 155, time: '2026-12-13 13:17' }), box); assert.strictEqual(r.length, 1); assert.strictEqual(r[0].result.verdict, 'unsure');
+});
+check('30 minutes either side, not more; "days around" looks wider', () => {
+  const at = (t) => LH.findPaymentSms(ruth({ time: `2026-12-13 ${t}` }), box).length;
+  assert.deepStrictEqual(['13:10', '14:10', '13:09', '14:11'].map(at), [1, 1, 0, 0]);
+  const w = LH.findPaymentSms(ruth({ time: '2026-12-13 18:00' }), box, { wide: true }); assert.strictEqual(w.length, 1); assert.notStrictEqual(w[0].result.verdict, 'match');
+});
+check('The tenant\'s Airtel ID inside the MTN message is an exact match; a different one is not', () => {
+  const c = ruth({ net: 'Airtel', ref: 'mp261213.1340.h10003', names: ['Someone Else'], phones: [] });
+  const r = LH.findPaymentSms(c, box); assert.strictEqual(r[0].result.verdict, 'match'); assert.ok(r[0].result.checks.some((x) => x.what === 'ref' && x.ok));
+  assert.strictEqual(LH.findPaymentSms(Object.assign(c, { ref: 'MP261213.1340.H99999' }), box)[0].result.verdict, 'differs');
+});
+check('Two tenants, same amount, minutes apart: the name decides; without one the landlord chooses', () => {
+  const other = { from: 'MoMo', body: bodyOf('mtnToMtn').replace('150.00', '30.00').replace('2026-11-12 12:41:46', '2026-12-13 13:45:00').replace('11000000004', '11000000009'), date: ms('2026-12-13T13:45:05') };
+  const r = LH.findPaymentSms(ruth(), [...box, other]); assert.strictEqual(r.length, 1); assert.strictEqual(r[0].got.name, 'Ruth Tembo');
+  const none = ruth({ names: [], phones: [] }), two = LH.findPaymentSms(none, [...box, other]);
+  assert.strictEqual(two.length, 2); two.forEach((x) => assert.strictEqual(x.result.verdict, 'unsure'));
+  assert.strictEqual(LH.findPaymentSms(none, [...box, other], { used: (g) => g.ref === '11000000009' }).length, 1);
+});
+check('Only Airtel, MTN and Zamtel senders; never a phone number or another company', () => {
+  ['+260977000333', 'Zanaco', 'RUTH', ''].forEach((from) => assert.strictEqual(LH.findPaymentSms(ruth(), [{ from, body: bodyOf('airtelToMtn'), date: ms('2026-12-13T13:40:50') }]).length, 0));
+});
+check('Zamtel sent: the ID has letters only, the date is day first', () => has(read('You have sent ZMW 45.00 to John Phiri - 955000111 on 04-11-2026 22:57:02 under Txn ID: BBTGXXLP.'), { kind: 'sent', amount: 45, ref: 'BBTGXXLP', time: '2026-11-04 22:57' }));
 
 const q = (o) => Object.assign({ amounts: [600], phones: ['0977000001'], names: ['Mary Phiri'] }, o);
 check('Landlord checks alone: NFS message found by amount, to be looked at', () => {
