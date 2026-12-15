@@ -61,6 +61,9 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The landlord's Check button: finds the MoMo / Airtel / Zamtel "money received" SMS for a reported
+         payment and shows it in the app. Asked for at the first Check, after explaining why. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
     <!-- Speaking answers to the step-by-step helper. Asked for only when the microphone is first tapped;
          speech is recognised on the phone itself (VoicePlugin). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

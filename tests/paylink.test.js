@@ -33,6 +33,42 @@ check('Same amount, no time given: unsure', () => assert.strictEqual(LH.matchPay
 check('Same network, different ID: differs', () => assert.strictEqual(LH.matchPayment(claim({ amount: 126, time: '2026-11-16 12:11', net: 'Airtel', ref: 'PP261116.1211.B99999' }), read(AIRTEL_GOT)).verdict, 'differs'));
 check('Pasting a sent message is caught', () => assert.strictEqual(LH.matchPayment(claim({ amount: 10 }), read(AIRTEL_SENT)).verdict, 'differs'));
 
+// The Android app's Check: pick the right messages from the landlord's inbox
+const ms = (t) => new Date(t).getTime();
+const inbox = [
+  { from: 'AirtelMoney', body: NFS_GOT, date: ms('2026-11-17T14:13:30') },
+  { from: 'AirtelMoney', body: NFS_GOT.replace('CI261117.1413', 'CI261115.0900'), date: ms('2026-11-15T09:00:10') },
+  { from: 'AirtelMoney', body: NFS_GOT.replace('600.00', '1,600.00'), date: ms('2026-11-17T14:12:00') },
+  { from: 'MoMo', body: MTN_GOT, date: ms('2026-11-17T11:22:30') },
+  { from: 'AirtelMoney', body: AIRTEL_SENT, date: ms('2026-11-17T14:12:00') },
+];
+check('Check finds the NFS message without the tenant\'s name, closest first', () => {
+  const r = LH.findPaymentSms(claim(), inbox);
+  assert.strictEqual(r.length, 2); assert.strictEqual(r[0].result.verdict, 'match'); assert.ok(r[0].body.includes('1413')); assert.strictEqual(r[1].result.verdict, 'differs');
+});
+check('Check reads K1,100 and K1100 as the same amount, never part of a bigger one', () => {
+  assert.strictEqual(LH.findPaymentSms(claim({ amount: 1100, time: '2026-11-17 11:21', net: 'Airtel' }), inbox).length, 1);
+  assert.strictEqual(LH.findPaymentSms(claim({ amount: 100 }), inbox).length, 0);
+});
+check('Check: a message with no time in it uses when it arrived', () => {
+  const r = LH.findPaymentSms(claim({ amount: 50 }), [{ from: 'Zamtel', body: 'You have received K50.00 from 0955123456.', date: ms('2026-11-17T14:15:00') }]);
+  assert.strictEqual(r.length, 1); assert.strictEqual(r[0].got.net, 'Zamtel'); assert.strictEqual(r[0].result.verdict, 'match');
+});
+
+const q = (o) => Object.assign({ amounts: [600], phones: ['0977000001'], names: ['Mary Phiri'] }, o);
+check('Landlord checks alone: NFS message found by amount, to be looked at', () => {
+  const r = LH.findTenantSms(q(), inbox); assert.strictEqual(r.length, 2); r.forEach((x) => assert.strictEqual(x.result.verdict, 'unsure')); assert.ok(r[0].body.includes('1413'));
+});
+check('Landlord checks alone: own number or name matches, part payments too', () => {
+  const r = LH.findTenantSms(q({ amounts: [1100], names: ['Peter Zulu'] }), inbox); assert.strictEqual(r.length, 1); assert.strictEqual(r[0].result.verdict, 'match');
+  const part = LH.findTenantSms(q({ amounts: [2000], names: ['Zulu Peter'] }), inbox); assert.strictEqual(part[0].got.amount, 1100); assert.strictEqual(part[0].result.verdict, 'unsure');
+});
+check('Landlord checks alone: someone else with the same amount is not a match; skip leaves one out', () => {
+  assert.strictEqual(LH.findTenantSms(q({ amounts: [1100] }), inbox)[0].result.verdict, 'differs');
+  assert.strictEqual(LH.findTenantSms(q({ skip: (g) => g.ref === 'CI261117.1413.J10002' }), inbox).length, 1);
+  assert.strictEqual(LH.findTenantSms(q({ amounts: [1100], names: ['Peter'] }), inbox)[0].result.verdict, 'differs');
+});
+
 check('Reminder carries the link only when there is one', () => {
   const o = { name: 'Mary', amount: 'K600', unit: 'Flat 1', due: new Date(2026, 11, 20), late: false, phone: '0966 123 456' };
   for (const l of ['en', 'bem', 'nya']) { assert.ok(LH.reminderText(l, { ...o, link: 'https://x/#/pay/abc' }).includes('https://x/#/pay/abc')); assert.ok(!/undefined|null/.test(LH.reminderText(l, o))); }

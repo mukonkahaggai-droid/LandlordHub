@@ -31,7 +31,8 @@ landlords/{landlordUid}                 name, phone (+260…), business, email, 
                                         space (a copy of the space's name and rent, so history survives deletions)
   caretakers/{id}                       name, phone, propertyIds
   payments/{id}                         tenantId, tenancyId, propertyId (of that tenancy), amount, date, method, ref,
-                                        status, by, byName, receipt, smsKey
+                                        status, by, byName, receipt, smsKey, and when the landlord confirmed it against their
+                                        own SMS: verified ('sms'), smsTxn (its ID), smsDate (never the message itself)
   notices/{id}                          title, body, audience ('all' or a propertyId), channels, date
   requests/{id}                         tenantId, propertyId, category, text, status (open | progress | done), date
   messages/{id}                         tenantId, propertyId, from (tenant | landlord), about ('rent', a notice id or null),

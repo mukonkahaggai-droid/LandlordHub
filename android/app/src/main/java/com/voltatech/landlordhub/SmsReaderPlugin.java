@@ -1,29 +1,38 @@
 package com.voltatech.landlordhub;
 
+import android.Manifest;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.provider.Telephony;
 
 import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * The app's window onto MoMo, Airtel and Zamtel "money received" pop-ups (used from native.js).
- * No SMS permission is used: the landlord turns on Notification access for Landlord Hub once, and
- * PaymentNotificationListener passes on only money-received pop-ups from the messages app.
+ * The app's window onto MoMo, Airtel and Zamtel payment messages (used from native.js). Two ways:
+ *  - Pop-ups: with Notification access on, PaymentNotificationListener passes on payment pop-ups.
+ *  - Check: when the landlord taps Check on a reported payment, findPayments looks in the SMS inbox for
+ *    the networks' "money received" messages around that time (READ_SMS, asked for at the first Check).
  */
-@CapacitorPlugin(name = "SmsReader")
+@CapacitorPlugin(name = "SmsReader", permissions = { @Permission(alias = SmsReaderPlugin.INBOX, strings = { Manifest.permission.READ_SMS }) })
 public class SmsReaderPlugin extends Plugin {
+    static final String INBOX = "inbox";
     private static SmsReaderPlugin live;
 
     @Override
@@ -82,20 +91,66 @@ public class SmsReaderPlugin extends Plugin {
         call.resolve(r);
     }
 
-    /** Opens the phone's own messages app (its list of conversations), for the landlord to find a payment SMS.
-     *  Android can't open one particular message, so the app says what to look for first. */
+    /** May the app look for payment SMS? state: granted | prompt | prompt-with-rationale | denied */
     @PluginMethod
-    public void openMessages(PluginCall call) {
+    public void inboxStatus(PluginCall call) {
         JSObject r = new JSObject();
-        try {
-            Intent i = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(i);
-            r.put("opened", true);
-        } catch (Exception e) {
-            r.put("opened", false);
-        }
+        r.put("state", getPermissionState(INBOX).toString());
         call.resolve(r);
+    }
+
+    /** Shows Android's own permission question (the app has explained why first). */
+    @PluginMethod
+    public void allowInbox(PluginCall call) {
+        if (getPermissionState(INBOX) == PermissionState.GRANTED) { inboxStatus(call); return; }
+        requestPermissionForAlias(INBOX, call, "inboxAnswered");
+    }
+
+    @PermissionCallback
+    private void inboxAnswered(PluginCall call) { inboxStatus(call); }
+
+    /** Landlord Hub's page in the phone's settings, for when the permission was refused for good. */
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getContext().getPackageName(), null));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(i);
+        call.resolve();
+    }
+
+    /**
+     * "Money received" SMS between two times, for the landlord's Check button. The search itself only asks
+     * for messages from MoMo / MTN / Airtel / Zamtel senders, so personal messages are never read. Nothing
+     * is stored or sent anywhere: the app compares them on the phone and shows the ones that fit.
+     */
+    @PluginMethod
+    public void findPayments(PluginCall call) {
+        if (getPermissionState(INBOX) != PermissionState.GRANTED) { call.reject("Not allowed to read SMS", "DENIED"); return; }
+        final long from = call.getLong("from", 0L), to = call.getLong("to", Long.MAX_VALUE);
+        getBridge().execute(() -> {
+            JSArray out = new JSArray();
+            String[] cols = { Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE };
+            String who = Telephony.Sms.ADDRESS + " LIKE ?";
+            String where = Telephony.Sms.DATE + " BETWEEN ? AND ? AND (" + who + " OR " + who + " OR " + who + " OR " + who + " OR " + who + ")";
+            String[] args = { String.valueOf(from), String.valueOf(to), "%momo%", "%mtn%", "%airtel%", "%zamtel%", "%kwacha%" };
+            try (Cursor c = getContext().getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI, cols, where, args, Telephony.Sms.DATE + " DESC")) {
+                while (c != null && c.moveToNext() && out.length() < 300) {
+                    String sender = c.getString(0), body = c.getString(1);
+                    if (!SmsStore.isTrustedSender(sender) || !SmsStore.isReceipt(body)) continue;
+                    JSObject m = new JSObject();
+                    m.put("from", sender);
+                    m.put("body", body);
+                    m.put("date", c.getLong(2));
+                    out.put(m);
+                }
+            } catch (Exception e) {
+                call.reject("Could not read the messages", "FAILED", e);
+                return;
+            }
+            JSObject r = new JSObject();
+            r.put("messages", out);
+            call.resolve(r);
+        });
     }
 
     /** Messages kept while the app was closed. They are cleared once handed over. */

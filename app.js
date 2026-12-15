@@ -575,7 +575,7 @@
     const who = mine ? 'You' : m.from === 'landlord' ? first(state.landlord.name) : withName && t ? t.name : t ? first(t.name) : 'Tenant';
     return `<div class="bubble ${mine ? 'mine' : 'theirs'}">
       ${tag ? `<div class="bubble-tag">${esc(tag)}</div>` : ''}
-      <div class="bubble-text">${esc(m.text)}</div>
+      <div class="bubble-text">${linkText(m.text)}</div>
       ${m.promise ? `<div class="bubble-promise">${icon('clock', 'sm')}Will pay on ${esc(LH.fmtLong(parse(m.promise)))}</div>` : ''}
       <div class="bubble-meta">${esc(who)} · ${fmtDay(parse(m.date))}, ${clockTime(m.at)}</div>
     </div>`;
@@ -739,13 +739,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <div class="cols">
         <div class="col">
           ${pending.length ? `<section class="section jump-target" id="sec-confirm"><div class="section-head"><h2>Waiting for you to confirm</h2></div><div class="list">
-            ${pending.map((p) => { const tt = byId(state.tenants, p.tenantId); return `<div class="row static" style="align-items:flex-start">
-              <span class="tile">${icon('wallet')}</span>
-              <div class="grow"><div class="title">${esc(tt.name)} says they paid ${money(p.amount)}</div>
-                <div class="meta">${esc(p.method)} · ${p.sentAt ? esc(whenText(p.sentAt)) : fmtDay(parse(p.date))} · ${p.by === 'link' ? 'from their pay link' : `Ref ${esc(p.ref || '—')}`}</div>
-                ${p.note ? `<div class="small muted mt-s">“${esc(p.note)}”</div>` : ''}
-                <div class="btn-row mt-s" style="max-width:360px">${p.by === 'link' ? `<button class="btn primary sm" data-action="payCheck" data-id="${p.id}">${icon('search', 'sm')}Check</button><button class="btn sm" data-action="confirmPending" data-id="${p.id}">${icon('check', 'sm')}Confirm</button>` : `<button class="btn primary sm" data-action="confirmPending" data-id="${p.id}">${icon('check', 'sm')}Confirm</button>`}<button class="btn sm" data-action="rejectPending" data-id="${p.id}">Not received</button></div>
-              </div></div>`; }).join('')}
+            ${pending.map(pendingRow).join('')}
           </div></section>` : ''}
           <section class="section jump-target" id="sec-collection">
             <div class="section-head"><h2>Collection</h2><a href="#/collections">See all</a></div>
@@ -823,10 +817,23 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return f.length ? f.map((s) => tenantRow(s.t)).join('') : '<div class="empty">No tenants match.</div>';
   }
 
+  // A payment waiting for the landlord, on Home and on the tenant's page.
+  function pendingRow(p) {
+    const tt = byId(state.tenants, p.tenantId), check = p.by === 'link' || canFindSms();
+    return `<div class="row static" style="align-items:flex-start">
+      <span class="tile">${icon('wallet')}</span>
+      <div class="grow"><div class="title">${esc(tt ? tt.name : 'A past tenant')} says they paid ${money(p.amount)}</div>
+        <div class="meta">${esc(p.method)} · ${p.sentAt ? esc(whenText(p.sentAt)) : fmtDay(parse(p.date))} · ${p.by === 'link' ? 'from their pay link' : `Ref ${esc(p.ref || '—')}`}</div>
+        ${p.note ? `<div class="small muted mt-s">“${esc(p.note)}”</div>` : ''}
+        <div class="btn-row mt-s" style="max-width:360px">${check ? `<button class="btn primary sm" data-action="payCheck" data-id="${p.id}">${icon('search', 'sm')}Check</button>` : ''}<button class="btn${check ? '' : ' primary'} sm" data-action="confirmPending" data-id="${p.id}">${icon('check', 'sm')}Confirm</button><button class="btn sm" data-action="rejectPending" data-id="${p.id}">Not received</button></div>
+      </div></div>`;
+  }
+
   L.tenant = function (id) {
     const t = byId(state.tenants, id);
     if (!t) return head('Tenant not found', { back: 'tenants' });
     const a = acct(t), u = a.unit, net = LH.network(t.phone);
+    const waiting = state.payments.filter((p) => p.tenantId === t.id && p.status === 'pending');
     const entries = [
       ...a.periods.map((p) => ({ date: p.due, label: `${u.period === 'term' ? '' : 'Rent · '}${p.label}${LH.tenanciesOf(state, t).length > 1 && p.space ? ` · ${p.space}` : ''}`, amount: p.amount, kind: 'charge' })),
       ...a.payments.map((p) => ({ date: parse(p.date), label: `${p.method}${p.ref ? ' · ' + p.ref : ''}`, amount: -p.amount, kind: 'pay', id: p.id })),
@@ -858,7 +865,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <button class="btn primary" data-action="recordPayment" data-id="${t.id}">${icon('plus', 'sm')}Add payment</button>
           ${a.balance > 0 ? `<button class="btn" data-action="remind" data-id="${t.id}">${icon('bell', 'sm')}Remind</button>` : ''}
         </div>
+        ${canFindSms() && session.role === 'landlord' ? `<button class="btn block mt-s" data-action="checkRent" data-id="${t.id}">${icon('search', 'sm')}Check for their payment message</button>` : ''}
       </div>
+      ${waiting.length ? `<section class="section"><div class="section-head"><h2>Waiting for you to confirm</h2></div><div class="list">${waiting.map(pendingRow).join('')}</div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Ledger</h2><span class="small faint">Newest first</span></div>
         <div class="list ledger">${shown.map((e) => `<${e.id ? `button data-action="receipt" data-id="${e.id}"` : 'div'} class="row${e.id ? '' : ' static'}">
             <div class="grow"><div class="title" style="font-weight:${e.kind === 'pay' ? 560 : 500}">${e.kind === 'pay' ? 'Payment received' : esc(e.label)}</div><div class="meta">${fmtDate(e.date)}${e.kind === 'pay' ? ' · ' + esc(e.label) : ''}</div></div>
@@ -1710,7 +1719,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const a = acct(t), u = a.unit;
     return LH.reminderText(lang || t.lang || 'en', {
       name: t.name, amount: money(Math.max(a.balance, a.per)), unit: u.label,
-      due: a.dueDate, late: a.daysLate > 0, signoff: signoffFor(t), phone: LH.prettyPhone(state.landlord.phone),
+      due: a.dueDate, late: a.daysLate > 0, signoff: signoffFor(t), phone: LH.prettyPhone(payTo(state.landlord)),
       link: payLinkFor(t),
     });
   }
@@ -1747,7 +1756,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return `${head('Account & privacy', { back })}
       <div class="card pad" style="display:flex;gap:14px;align-items:center"><span class="avatar lg">${initials(w.name)}</span><div><div style="font-weight:650;font-size:17px">${esc(w.name)}</div><div class="small muted">${LH.prettyPhone(w.phone)}${w.email ? ' · ' + esc(w.email) : ''}</div></div></div>
       ${role === 'landlord' ? `<section class="section"><div class="list">
-        <div class="row static"><span class="tile neutral">${icon('wallet')}</span><div class="grow"><div class="title">Payout wallet</div><div class="meta">${LH.wallet(LH.network(w.payout))} · ${LH.prettyPhone(w.payout)}</div></div></div>
+        <div class="row static"><span class="tile neutral">${icon('wallet')}</span><div class="grow"><div class="title">Payout wallet</div><div class="meta">${LH.wallet(LH.network(payTo(w)))} · ${LH.prettyPhone(payTo(w))}</div></div></div>
         <div class="row static"><span class="tile neutral">${icon('building')}</span><div class="grow"><div class="title">${esc(w.business || 'No business name')}</div><div class="meta">Business name on your receipts</div></div></div>
         <button class="row" data-action="momoNames"><span class="tile neutral">${icon('sms')}</span><div class="grow"><div class="title">Names on your MoMo and Airtel lines</div><div class="meta">${(w.momoNames || []).length ? esc(w.momoNames.join(', ')) : 'Add them so tenants\' payments to you are recognised'}</div></div>${icon('chev', 'chev')}</button>
       </div></section>` : ''}
@@ -1784,6 +1793,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="big">${owe ? money(a.balance) : 'K0'}</div>
         <div class="muted small">${owe ? (a.daysLate ? `Was due ${fmtDate(a.dueDate)} · ${a.daysLate} days late` : `Due ${fmtDate(a.dueDate)}`) : (a.aheadUntil ? `You've paid up to ${a.aheadUntil}. Thank you!` : `All paid. Next rent due ${fmtDate(a.dueDate)}.`)}</div>
         <button class="btn primary block lg mt" data-action="pay">${owe ? `Pay ${money(a.balance)}` : 'Pay in advance'}</button>
+        ${canPastePay(t) ? `<a class="btn block mt-s" href="#/pay/${esc(t.payCode)}">${icon('sms', 'sm')}I've paid: paste the message</a>` : ''}
         ${owe ? (pr
           ? `<div class="banner">${icon('clock', 'sm')}<span>You told ${lf} you'll pay ${pr.past ? 'by' : 'on'} ${LH.fmtLong(pr.date)}. <button class="link-btn" data-action="replyRent">Change</button></span></div>`
           : `<button class="btn ghost block mt-s" data-action="replyRent">${icon('chat', 'sm')}Can't pay today? Tell ${lf} when</button>`) : ''}
@@ -2155,7 +2165,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <strong>${on ? 'On: payments are recorded by themselves' : lost ? 'Off: notification access was turned off' : 'Record payments automatically'}</strong>
         <div class="small muted">${on
           ? "When a MoMo, Airtel or Zamtel pop-up says money came in from a number saved for a tenant (or, when there's no number, from a name that matches exactly one tenant), it is taken off what that tenant owes. Nothing pops up; you see it on the tenant's page."
-          : "Landlord Hub does not read your messages. It only looks at the pop-ups from MTN MoMo, Airtel Money and Zamtel. When the number that sent money is one of a tenant's saved lines, or the name matches exactly one tenant when there's no number, the payment is taken off their rent by itself."}</div>
+          : "This looks only at the pop-ups from MTN MoMo, Airtel Money and Zamtel. When the number that sent money is one of a tenant's saved lines, or the name matches exactly one tenant when there's no number, the payment is taken off their rent by itself."}</div>
         ${on ? '' : '<div class="small muted mt-s">Tap Turn on, switch on <strong>Landlord Hub</strong> under <strong>Notification access</strong>, then come back.</div>'}
         <button class="btn ${on ? '' : 'primary'} sm mt-s" data-action="${on ? 'smsAutoOff' : 'smsAutoEnable'}">${on ? 'Turn off' : 'Turn on'}</button>
       </div></div>
@@ -2447,7 +2457,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const list = ids.map((id) => byId(state.tenants, id));
     const one = list.length === 1;
     openSheet(`${sheetHead(one ? `Remind ${first(list[0].name)}` : `Remind ${list.length} tenants`)}
-      ${one ? `<div class="prose small card pad" style="background:var(--surface-2)">${esc(reminderFor(list[0]))}</div>
+      ${one ? `<div class="prose small card pad" style="background:var(--surface-2)">${linkText(reminderFor(list[0]))}</div>
         <div class="small faint mt-s">In ${LH.LANGS[list[0].lang || 'en']} · ${LH.prettyPhone(list[0].phone)}</div>
         <div class="btn-row mt"><a class="btn primary" href="${LH.waLink(list[0].phone, reminderFor(list[0]))}" target="_blank" rel="noopener" data-after="reminded" data-id="${list[0].id}">${icon('chat', 'sm')}WhatsApp</a><a class="btn" href="${LH.smsLink(list[0].phone, reminderFor(list[0]))}" data-after="reminded" data-id="${list[0].id}">${icon('sms', 'sm')}SMS</a></div>`
       : `<div class="small muted" style="margin-bottom:12px">Each message is written in the tenant's language with their own amount.</div>
@@ -2694,12 +2704,23 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   // Inside the Android app the page's own address (https://localhost) means nothing to a tenant.
   const appBase = () => (/^https?:$/.test(location.protocol) && !(location.hostname === 'localhost' && !location.port) ? `${location.origin}${location.pathname}` : PUBLIC_APP);
   const payLinkSent = {};
+  /* Where rent is sent: the payout wallet, or the landlord's own number. An account that began from the sample
+     records may still carry the sample wallet, which isn't theirs: never send a tenant's money there. */
+  const SAMPLE_WALLET = '0966123456';
+  const payTo = (L0) => (L0.payout && (LH.cleanPhone(L0.payout) !== SAMPLE_WALLET || LH.cleanPhone(L0.phone) === SAMPLE_WALLET) ? L0.payout : L0.phone);
+  // Text someone wrote, with its web links made tappable. A pay link opens here, not in another window.
+  function linkText(s) {
+    return esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (u) => {
+      const pay = u.match(/#\/pay\/([A-Za-z0-9]{20,40})$/);
+      return pay ? `<a class="text-link" href="#/pay/${pay[1]}" data-action="closeSheet">${u}</a>` : `<a class="text-link" href="${u}" target="_blank" rel="noopener">${u}</a>`;
+    });
+  }
   function payLinkFor(t) {
     if (!t || !session || session.role !== 'landlord' || !syncOn() || !window.LHSync.setPayLink) return null;
     if (!t.payCode) { t.payCode = LH.payToken(); save(); }
     const a = acct(t), u = unitOf(t), pr = propOf(u), tn = LH.currentTenancy(state, t), L0 = state.landlord;
     const data = { lid: session.uid, tenantId: t.id, tenancyId: (tn && tn.id) || '', propertyId: u.propertyId, first: first(t.name),
-      place: `${u.label}, ${pr.name}`, to: L0.business || L0.name, names: landlordNames(), phone: LH.prettyPhone(L0.payout || L0.phone),
+      place: `${u.label}, ${pr.name}`, to: L0.business || L0.name, names: landlordNames(), phone: LH.prettyPhone(payTo(L0)),
       owed: Math.max(a.balance, a.per), due: iso(a.dueDate), at: iso(T()) };
     // Only sent again when something on it changed (amount owed, due date, names).
     const key = JSON.stringify(data);
@@ -2730,11 +2751,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     if (pg.sent) {
       return box(`<div class="pay-done">${icon('check')}</div><h1>Sent to ${esc(d.to)}</h1>
         <p class="lede">${money(pg.sent.amount)}${pg.sent.net ? ` by ${esc(LH.wallet(pg.sent.net))}` : ''}. ${esc(d.to)} will check it against the message their phone got and confirm it. You don't need to do anything else.</p>
-        <button class="btn block mt" data-action="payAnother" data-code="${esc(code)}">Report another payment</button>`);
+        <button class="btn block mt" data-action="payAnother" data-code="${esc(code)}">Report another payment</button>
+        ${session ? '<a class="btn ghost block mt-s" href="#/home">Back to Landlord Hub</a>' : ''}`);
     }
     return box(`<h1>Paid your rent?</h1>
       <p class="lede">${esc(d.first)}, once you've paid ${esc(d.to)} for ${esc(d.place)}, send them the message MTN or Airtel sent you. They'll check it and confirm.</p>
-      ${d.owed ? `<div class="pay-due"><span class="muted small">Rent${d.due ? ` due ${fmtDay(parse(d.due))}` : ''}</span><strong class="num">${money(d.owed)}</strong>${d.phone ? `<span class="muted small">Pay to ${esc(d.phone)}</span>` : ''}</div>` : ''}
+      ${d.owed ? `<div class="pay-due"><span class="muted small">Rent${d.due ? ` due ${fmtDay(parse(d.due))}` : ''}</span><strong class="num">${money(d.owed)}</strong>${d.phone && LH.cleanPhone(d.phone) !== SAMPLE_WALLET ? `<span class="muted small">Pay to ${esc(d.phone)}</span>` : ''}</div>` : ''}
       <form data-form="payLink" data-code="${esc(code)}" novalidate>
         <label class="field"><span class="label">The message you got after paying</span>
           <textarea class="input" name="sms" rows="5" data-input="payPaste" placeholder="You have sent Money to … Amount K… Txn. ID : …"></textarea>
@@ -2755,7 +2777,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div id="pay-err" aria-live="polite"></div>
         <button class="btn primary block lg" type="submit">${icon('send')}Send to ${esc(d.to)}</button>
       </form>
-      <p class="small faint mt">Only ${esc(d.to)} sees what you send here.</p>`);
+      <p class="small faint mt">Only ${esc(d.to)} sees what you send here.</p>
+      ${session ? '<a class="btn ghost block" href="#/home">Back to Landlord Hub</a>' : ''}`);
   }
   // What the tenant pasted, read back to them as they paste it.
   function payReadHTML(text, d) {
@@ -2816,7 +2839,101 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     } finally { pg.busy = false; btn.disabled = false; }
   }
 
-  // The landlord's Check: what to look for in their own messages, and a place to paste it.
+  /* The landlord's Check. In the Android app it finds the MoMo / Airtel / Zamtel message on the phone and
+     shows it here, so the landlord never leaves Landlord Hub. A web browser isn't allowed to read SMS, so
+     there it says what to look for and compares a pasted message. */
+  const canFindSms = () => !!(window.LHNative && window.LHNative.inbox);
+  let smsFound = [];
+  /* What is being checked: a payment the tenant reported, or (id "rent:<tenant>") the tenant's rent itself, when the
+     landlord looks on their own. The tenant never has to report anything. */
+  function smsFor(id) {
+    const p = byId(state.payments, id); if (p || !/^rent:/.test(id)) return p;
+    const t = byId(state.tenants, id.slice(5)); if (!t) return null;
+    const a = acct(t);
+    return { id, draft: true, tenantId: t.id, amount: a.balance > 0 ? a.balance : a.per, per: a.per, due: a.dueDate };
+  }
+  function rentCheckSheet(tid) {
+    const t = byId(state.tenants, tid); if (!t || !canFindSms()) return;
+    const a = acct(t);
+    openSheet(`${sheetHead(`Check ${first(t.name)}'s rent`)}
+      <div class="small muted" style="margin:-6px 0 12px">${a.balance > 0 ? `${money(a.balance)} owed, due ${fmtDay(a.dueDate)}.` : `Nothing owed. Looking for ${money(a.per)} paid ahead.`}</div>
+      <div id="sms-find" data-id="rent:${esc(t.id)}" aria-live="polite"></div>`);
+    smsFind(`rent:${t.id}`);
+  }
+  // Messages for this tenant's rent that aren't recorded yet and aren't clearly from another tenant.
+  async function findRentSms(p) {
+    const t = byId(state.tenants, p.tenantId), today = T().getTime();
+    const from = Math.min(p.due.getTime() - 10 * 864e5, today - 14 * 864e5);
+    const all = await window.LHNative.inbox.find(from, Date.now() + 6e4);
+    const other = (x) => x && x.id !== t.id;
+    return LH.findTenantSms({ amounts: [p.amount, p.per], phones: [t.phone, ...(t.lines || [])].filter(Boolean), names: [t.name, t.momoName].filter(Boolean),
+      skip: (g) => alreadySms(g) || other(tenantByLine(g.phone && LH.cleanPhone(g.phone))) || (!g.phone && other(tenantByName(g.name))) }, all, 3);
+  }
+  const alreadySms = (g) => !!g.ref && state.payments.some((x) => x.status === 'confirmed' && [x.ref, x.smsTxn].some((r) => r && r.toUpperCase() === g.ref.toUpperCase()));
+  function recordFoundSms(tid, m) {
+    if (alreadySms(m.got)) return toast('This message is already recorded');
+    const t = byId(state.tenants, tid), g = m.got;
+    const p = addPayment({ tenantId: tid, amount: g.amount, date: g.date && g.date <= iso(T()) ? g.date : iso(T()), method: LH.wallet(g.net), ref: g.ref || '', by: 'landlord', byName: me().name, status: 'confirmed', smsKey: smsKey(g), verified: 'sms', smsTxn: g.ref || '', smsDate: g.time || '' });
+    log(`Confirmed ${money(p.amount)} from ${t.name} with its payment message`);
+    save(); openSheet(''); paidSheet(p, `${t.name} · ${p.method}`);
+  }
+  const smsBox = (id) => { const el = document.getElementById('sms-find'); return el && el.dataset.id === id ? el : null; };
+  const smsByHand = (id, main) => /^rent:/.test(id) ? `<button class="btn block mt" data-action="recordPayment" data-id="${esc(id.slice(5))}">Confirm manually</button>` : `<div class="btn-row mt"><button class="btn${main ? ' primary' : ''}" data-action="confirmPending" data-id="${esc(id)}">Confirm manually</button><button class="btn" data-action="rejectPending" data-id="${esc(id)}">Not received</button></div>`;
+  async function smsFind(id, asked) {
+    const p = smsFor(id), N = window.LHNative.inbox; let box = smsBox(id);
+    if (!p || !box) return;
+    const st = await N.state().catch(() => 'denied');
+    if (!(box = smsBox(id))) return; // closed meanwhile
+    if (st !== 'granted') {
+      const no = st === 'denied' || asked;
+      box.innerHTML = `<div class="card pad"><strong>${no ? "Landlord Hub can't look for the message" : 'Let Landlord Hub find the message?'}</strong>
+        <p class="small muted mt-s">${no
+          ? 'SMS is not allowed for Landlord Hub on this phone. You can allow it, or confirm the payment yourself.'
+          : 'To show your payment message here, Landlord Hub needs to read SMS. It only looks at messages from MTN MoMo, Airtel Money and Zamtel, and only when you tap Check. Your personal messages are not read, and no message is sent anywhere.'}</p>
+        ${st === 'denied'
+          ? `<button class="btn primary block mt" data-action="smsSettings">Open Landlord Hub settings</button><p class="small muted mt-s">Tap <strong>Permissions</strong>, then <strong>SMS</strong>, then <strong>Allow</strong>. Come back and tap Try again.</p><button class="btn block mt-s" data-action="smsRetry" data-id="${esc(id)}">Try again</button>`
+          : `<button class="btn primary block mt" data-action="smsAllow" data-id="${esc(id)}">${no ? 'Ask again' : 'Continue'}</button>`}</div>${smsByHand(id)}`;
+      return;
+    }
+    box.innerHTML = loaderHTML('', 'Looking for the message…', true);
+    try {
+      if (p.draft) smsFound = await findRentSms(p);
+      else {
+        const c = payClaim(p), base = c.time ? new Date(c.time.replace(' ', 'T')).getTime() : parse(p.date).getTime() + 432e5;
+        smsFound = LH.findPaymentSms(c, await N.find(base - 3 * 864e5, base + 3 * 864e5), 3);
+      }
+    } catch (e) {
+      if ((box = smsBox(id))) box.innerHTML = `<div class="banner warn">${icon('info', 'sm')}<span>Your messages couldn't be read just now.</span></div><button class="btn block mt" data-action="smsRetry" data-id="${esc(id)}">Try again</button>${smsByHand(id)}`;
+      return;
+    }
+    smsShow(id);
+  }
+  function smsShow(id) {
+    const p = smsFor(id), box = smsBox(id); if (!p || !box) return;
+    const t = byId(state.tenants, p.tenantId), who = esc(t ? first(t.name) : 'the tenant');
+    if (!smsFound.length) {
+      box.innerHTML = `<div class="card pad"><strong>No matching message found</strong><p class="small muted mt-s">There is no other message from MTN MoMo, Airtel Money or Zamtel on this phone ${p.draft ? `for ${money(p.amount)}${p.per !== p.amount ? ` or ${money(p.per)}` : ''}, or from ${who}'s number or name, since ${fmtDay(new Date(Math.min(p.due.getTime() - 10 * 864e5, T().getTime() - 14 * 864e5)))}` : `for ${money(p.amount)} within 3 days of when ${who} says they paid`}. It may be on another phone or SIM, not have arrived yet, or have been deleted.</p><button class="btn block mt" data-action="smsRetry" data-id="${esc(id)}">Look again</button></div>${smsByHand(id)}`;
+      return;
+    }
+    box.innerHTML = smsFound.map((m, i) => {
+      const v = m.result.verdict, d = new Date(m.date), ref = (m.got.ref || '').toUpperCase();
+      // One message can only pay one rent: it may already be recorded, for this tenant or another.
+      const used = ref && state.payments.find((x) => x.id !== p.id && x.status === 'confirmed' && [x.ref, x.smsTxn].some((r) => r && r.toUpperCase() === ref));
+      const ut = used && byId(state.tenants, used.tenantId);
+      const head = used ? ['overdue', 'x', 'Already recorded'] : { match: ['paid', 'check', 'This matches'], unsure: ['partial', 'info', p.draft ? 'Check this before you confirm' : 'Same amount. Check the time'], differs: ['partial', 'info', p.draft ? 'Same amount, but from someone else' : 'Same amount, but not the same details'] }[v];
+      // Written in by hand earlier, so with no transaction ID to compare.
+      const twin = p.draft && state.payments.find((x) => x.tenantId === p.tenantId && x.status === 'confirmed' && Math.abs(x.amount - m.got.amount) < 0.005 && Math.abs(LH.daysBetween(parse(x.date), parse(m.got.date))) <= 1);
+      return `<div class="card pad sms-card"><div class="between"><strong>${esc(LH.wallet(m.got.net))}</strong><span class="small muted">${fmtDay(d)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}</span></div>
+        <div class="sms-body">${esc(m.body)}</div>
+        <div class="pay-verdict ${head[0]}">${icon(head[1], 'sm')}<strong>${head[2]}</strong></div>
+        ${used ? `<p class="small mt-s">This message was already used for ${esc(ut ? ut.name : 'another tenant')}'s ${money(used.amount)} on ${fmtDay(parse(used.date))}, so it can't be used again.</p>`
+          : `<ul class="pay-checks">${m.result.checks.map((x) => `<li class="${x.ok === true ? 'ok' : x.ok === false ? 'bad' : 'meh'}">${icon(x.ok === true ? 'check' : x.ok === false ? 'x' : 'info', 'sm')}<span>${esc(x.text)}</span></li>`).join('')}</ul>
+        ${twin ? `<p class="small mt-s"><strong>You already have ${money(twin.amount)} from ${who} on ${fmtDay(parse(twin.date))}.</strong> This may be the same payment.</p>` : ''}
+        <button class="btn ${v === 'match' ? 'primary ' : ''}block mt" data-action="smsConfirm" data-id="${esc(id)}" data-i="${i}">Confirm this is the payment</button>`}
+        <button class="btn ghost block mt-s" data-action="smsNot" data-id="${esc(id)}" data-i="${i}">Not this one</button></div>`;
+    }).join('') + `<p class="small muted mt">None of these?</p>${smsByHand(id)}`;
+  }
+
   function payClaim(p) {
     const sent = p.sms ? LH.readMoneyText(p.sms) : null;
     return { amount: p.amount, time: p.sentAt || (sent && sent.time) || '', date: p.date, ref: p.ref, net: (sent && sent.net) || netOfMethod(p.method),
@@ -2837,16 +2954,24 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     // Already recorded? (e.g. by the Android app's reader, or by hand)
     const twin = state.payments.find((x) => x.id !== p.id && x.tenantId === p.tenantId && x.status === 'confirmed'
       && ((p.ref && x.ref && x.ref.toUpperCase() === p.ref.toUpperCase()) || (Math.abs(x.amount - p.amount) < 0.005 && Math.abs(LH.daysBetween(parse(x.date), parse(p.date))) <= 1)));
-    const canOpen = !!(window.LHNative && window.LHNative.openMessages);
+    const twinNote = twin ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>You already have ${money(twin.amount)} from ${esc(who)} on ${fmtDay(parse(twin.date))}${twin.ref ? ` (${esc(twin.ref)})` : ''}. This may be the same payment.</span></div>` : '';
+    if (canFindSms()) {
+      openSheet(`${sheetHead(`Check ${who}'s payment`)}
+        <div class="small muted" style="margin:-6px 0 12px">${esc(who)} says they paid <strong class="num" style="color:var(--text)">${money(p.amount)}</strong>${c.net ? ` by ${esc(LH.wallet(c.net))}` : ''}, ${c.time ? esc(whenText(c.time)) : fmtDay(parse(p.date))}.${p.note ? ` “${esc(p.note)}”` : ''}</div>
+        ${twinNote}
+        <div id="sms-find" data-id="${esc(p.id)}" aria-live="polite"></div>
+        ${p.sms ? `<details class="mt"><summary class="small">The message ${esc(who)} sent you</summary><div class="prose small card pad mt-s" style="background:var(--surface-2)">${esc(p.sms)}</div></details>` : ''}`);
+      smsFind(p.id);
+      return;
+    }
     openSheet(`${sheetHead(`Check ${who}'s payment`)}
-      ${twin ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>You already have ${money(twin.amount)} from ${esc(who)} on ${fmtDay(parse(twin.date))}${twin.ref ? ` (${esc(twin.ref)})` : ''}. This may be the same payment.</span></div>` : ''}
+      ${twinNote}
       <div class="card pad pay-look">
         <div class="small muted">Look in your ${esc(inbox)} for</div>
         <div class="pay-look-amt num">${money(p.amount)}</div>
         <div class="small">${c.time ? `received around <strong>${esc(whenText(c.time))}</strong>` : `received on <strong>${fmtDay(parse(p.date))}</strong>`}</div>
         ${hints.map((h) => `<div class="small muted mt-s">${h}</div>`).join('')}
       </div>
-      ${canOpen ? `<button class="btn block mt" data-action="openMessages">${icon('sms', 'sm')}Open my messages</button>` : ''}
       <label class="field mt"><span class="label">Paste the message you got</span>
         <textarea class="input" rows="4" data-input="payCheck" data-id="${esc(p.id)}" placeholder="You have received ZMW … from …"></textarea>
         <span class="help">Press and hold the message, tap Copy, come back and paste it. We'll compare it with what ${esc(who)} sent.</span></label>
@@ -3255,12 +3380,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   }
 
   /* Tenant pay flow: detect network → send prompt → approve on phone → confirmed */
+  // Signed-in tenant: the same page their reminder link opens, where the MTN or Airtel message is pasted.
+  const canPastePay = (t) => !!(session.member && t && t.payCode && window.LHSync && window.LHSync.getPayLink);
   function paySheet() {
     const t = myTenant(), a = acct(t);
     if (session.member) {
       // Paying inside the app needs the MTN MoMo / Airtel Money payment systems (not connected yet),
       // so a tenant pays the usual way; the landlord's Android app records it from the MoMo message.
-      const L0 = state.landlord, to = L0.payout || L0.phone, amt0 = a.balance > 0 ? a.balance : a.per;
+      const L0 = state.landlord, to = payTo(L0), amt0 = a.balance > 0 ? a.balance : a.per;
       return openSheet(`${sheetHead('Pay rent')}
         <div class="card pad" style="background:var(--surface-2)">
           <div class="small muted">Send</div><div style="font:680 28px/1.2 var(--font-display)" class="num">${money(amt0)}</div>
@@ -3272,7 +3399,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <li>Choose Send Money and send it to <strong class="num">${LH.prettyPhone(to)}</strong>.</li>
           <li>Pay from <strong class="num">${LH.prettyPhone(t.phone)}</strong> so it's matched to you. Your receipt appears here once ${esc(first(L0.name))} has it.</li>
         </ol>
-        <button class="btn primary block lg mt" data-action="manualPay">I've paid: tell ${esc(first(L0.name))}</button>
+        ${canPastePay(t) ? `<a class="btn primary block lg mt" href="#/pay/${esc(t.payCode)}" data-action="closeSheet">I've paid: paste the message</a>
+        <button class="btn ghost block mt-s" data-action="manualPay">Paid another way</button>`
+          : `<button class="btn primary block lg mt" data-action="manualPay">I've paid: tell ${esc(first(L0.name))}</button>`}
         <p class="small faint mt">Part payments are fine. Anything extra is taken off your next rent.</p>`);
     }
     const net = LH.network(t.phone);
@@ -3326,7 +3455,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 • Caretakers: name and phone.
 • Payment records and receipts.
 
+• A payment message (SMS) that a tenant chooses to send their landlord from a rent reminder link.
+
 We never ask for an NRC, passport, TPIN or any other ID number.
+
+<strong>Payment messages on the landlord's Android phone</strong>
+If a landlord allows SMS, then when they tap Check on a payment, Landlord Hub looks for "money received" messages from MTN MoMo, Airtel Money and Zamtel near that date and shows the ones that fit. This happens on the phone. Personal messages are not read, and messages are not uploaded. When the landlord confirms a payment, only its transaction ID and time are kept with it. SMS can be switched off at any time in the phone's settings.
 
 <strong>How we protect it</strong>
 Your records are kept on your phone. When online sync is switched on, they are also stored with Google Firebase in Johannesburg, South Africa. Each person only sees what their role allows, and every change is logged.
@@ -3545,10 +3679,28 @@ We never sell your data or use it for adverts.</div>
       const repliesHTML = replies.length && session.role !== 'caretaker'
         ? `<div class="section-head" style="margin-top:20px"><h2>${tenantSide ? 'Your replies' : `Replies (${fromTenants})`}</h2></div><div class="thread">${replies.map((m) => bubble(m, tenantSide ? 'tenant' : 'landlord', !tenantSide)).join('')}</div>`
         : '';
-      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${esc(n.body)}</div>${repliesHTML}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${n.id}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : ''}`);
+      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${linkText(n.body)}</div>${repliesHTML}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${n.id}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : ''}`);
     },
     payCheck: (d) => payCheckSheet(d.id),
-    openMessages: () => { window.LHNative.openMessages().then((r) => { if (!r || !r.opened) toast("Couldn't open your messages app. Open it yourself."); }); },
+    smsAllow: async (d) => { await window.LHNative.inbox.allow().catch(() => {}); smsFind(d.id, true); },
+    smsRetry: (d) => smsFind(d.id),
+    checkRent: (d) => rentCheckSheet(d.id),
+    smsSettings: () => { window.LHNative.inbox.settings().catch(() => toast('Open Settings, then Apps, then Landlord Hub')); },
+    smsNot: (d) => { smsFound = smsFound.filter((_, i) => i !== Number(d.i)); smsShow(d.id); },
+    smsConfirm: (d) => {
+      let p = smsFor(d.id); const m = smsFound[Number(d.i)]; if (!p || !m) return;
+      if (p.draft) {
+        // They had reported this payment as well: confirm that one, so it isn't counted twice.
+        const told = state.payments.find((x) => x.tenantId === p.tenantId && x.status === 'pending' && Math.abs(x.amount - m.got.amount) < 0.005 && Math.abs(LH.daysBetween(parse(x.date), parse(m.got.date))) <= 3);
+        if (!told) return recordFoundSms(p.tenantId, m);
+        p = told;
+      }
+      if (p.status !== 'pending') return;
+      // Only the ID and the time are kept with the payment; the message itself stays on this phone.
+      p.verified = 'sms'; p.smsTxn = m.got.ref || ''; p.smsDate = m.got.time || '';
+      if (!p.ref) p.ref = p.smsTxn;
+      actions.confirmPending({ id: p.id });
+    },
     retryPay: (d) => { delete payPages[d.code]; render(); },
     payAnother: (d) => { if (payPages[d.code]) payPages[d.code].sent = null; render(); window.scrollTo(0, 0); },
     confirmPending: (d) => {

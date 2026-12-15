@@ -63,6 +63,13 @@ final class SmsStore {
         return RECEIVED.matcher(body).find() && AMOUNT.matcher(body).find() && !SENT.matcher(body).find();
     }
 
+    /** Any "money received" SMS, the NFS one included: the landlord's Check needs to show that one too. */
+    static boolean isReceipt(String body) {
+        if (body == null || body.length() > 1000) return false;
+        body = oneLine(body);
+        return RECEIVED.matcher(body).find() && AMOUNT_ANY.matcher(body).find();
+    }
+
     /** Keeps a message for the app. Returns false if it was already seen (pop-ups are often updated). */
     static synchronized boolean add(Context ctx, String from, String body, long date) {
         // A real payment message is a few hundred characters; anything far longer isn't one

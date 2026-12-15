@@ -1068,3 +1068,7 @@ body.loading-data::before {
 .pay-checks li.ok svg { color: var(--paid); }
 .pay-checks li.bad svg { color: var(--overdue); }
 .pay-checks li.meh svg { color: var(--muted); }
+.sms-card + .sms-card { margin-top: 12px; }
+.sms-body { margin: 10px 0 12px; padding: 12px 14px; border-radius: 4px 16px 16px 16px; background: var(--surface-2); font-size: calc(14.5px * var(--ts)); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+.text-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }

@@ -576,6 +576,50 @@
     const verdict = bad ? 'differs' : amtOk && (timeOk === true || refOk === true) ? 'match' : 'unsure';
     return { verdict, checks };
   };
+  /* Check in the Android app: of the networks' messages on the landlord's phone ({ from, body, date in ms }),
+     the ones for the claimed amount, best first. The name isn't used to find them, because a payment
+     between networks may not carry the tenant's name. A message without a time uses when it arrived. */
+  LH.findPaymentSms = function (claim, messages, max) {
+    const two = (n) => String(n).padStart(2, '0');
+    const rank = { match: 0, unsure: 1, differs: 2 };
+    const at = minutes(claim.time || claim.date);
+    const seen = new Set();
+    return (messages || []).map((m) => {
+      const got = LH.readMoneyText(m.body);
+      if (!got || got.kind !== 'received' || Math.abs(got.amount - claim.amount) >= 0.005 || seen.has(m.body)) return null;
+      seen.add(m.body);
+      const d = new Date(m.date);
+      got.net = LH.senderNet(m.from) || got.net;
+      if (!got.time) { got.time = `${LH.iso(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; got.date = got.date || LH.iso(d); }
+      return { from: m.from, body: m.body, date: m.date, got, result: LH.matchPayment(claim, got), gap: at === null ? 0 : Math.abs(minutes(got.time) - at) };
+    }).filter(Boolean).sort((a, b) => rank[a.result.verdict] - rank[b.result.verdict] || a.gap - b.gap).slice(0, max || 3);
+  };
+  /* The landlord looks for a tenant's rent without the tenant reporting anything.
+     q: { amounts: [what they may have paid], phones: [their lines], names: [their names], skip(got) → true to leave one out }.
+     Kept: the same amount, or any amount from their own line or name (a part payment). Through NFS no sender is
+     shown, so those rest on the amount and the landlord's own look at the time. */
+  LH.findTenantSms = function (q, messages, max) {
+    const two = (n) => String(n).padStart(2, '0');
+    const rank = { match: 0, unsure: 1, differs: 2 }, seen = new Set();
+    const words = (x) => String(x || '').toLowerCase().replace(/[^a-z' -]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+    const named = (a, b) => { const x = words(a), y = words(b), few = x.length < y.length ? x : y, all = few === x ? y : x; return few.length > 1 && few.every((w) => all.includes(w)); };
+    return (messages || []).map((m) => {
+      const got = LH.readMoneyText(m.body);
+      if (!got || got.kind !== 'received' || seen.has(m.body)) return null;
+      seen.add(m.body);
+      const d = new Date(m.date);
+      got.net = LH.senderNet(m.from) || got.net;
+      if (!got.time) { got.time = `${LH.iso(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; got.date = got.date || LH.iso(d); }
+      const amtOk = q.amounts.some((x) => Math.abs(x - got.amount) < 0.005);
+      const line = !!got.phone && q.phones.some((x) => LH.cleanPhone(x) === LH.cleanPhone(got.phone));
+      const name = !!got.name && q.names.some((x) => named(x, got.name));
+      const who = line || name ? true : got.phone || got.name ? false : null;
+      if (!(amtOk || who) || (q.skip && q.skip(got))) return null;
+      const checks = [{ what: 'amount', ok: amtOk ? true : null, text: amtOk ? `Same amount, ${LH.money(got.amount)}` : `${LH.money(got.amount)}, not the full ${LH.money(q.amounts[0])}` },
+        { what: 'sender', ok: who === true ? true : null, text: line ? 'Sent from their number' : name ? `Sent by ${got.name}` : who === false ? `Sent by ${got.name || LH.prettyPhone(got.phone)}, not a name or number you have for them` : got.nfs ? 'Came through NFS from another network, so no sender name or number' : 'The message does not say who sent it' }];
+      return { from: m.from, body: m.body, date: m.date, got, result: { verdict: amtOk && who ? 'match' : who === false ? 'differs' : 'unsure', checks } };
+    }).filter(Boolean).sort((a, b) => rank[a.result.verdict] - rank[b.result.verdict] || b.date - a.date).slice(0, max || 3);
+  };
   // A random, unguessable code for a tenant's pay link (22 letters and digits).
   LH.payToken = function () {
     const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; // 56 letters; bytes from 224 up are skipped so every letter is equally likely
@@ -593,10 +637,10 @@
     const d = lang === 'en' ? LH.fmtFormal(o.due) : LH.fmtDay(o.due);
     const sign = o.signoff || 'The Management';
     if (lang === 'nya')
-      return `Wokondedwa ${o.name},\n\nTikukumbutsani kuti lendi yanu ya ${o.amount} ya ${o.unit} ${o.late ? `yachedwa kuyambira pa ${d}` : `iyenera kulipilidwa pa ${d}`}. Lipilani pa MTN MoMo kapena Airtel Money mu Landlord Hub, kapena ku ${o.phone}.\n\nNgati mwalipira kale, musasamale uthengawu.${o.link ? `\n\nMukalipira, dinani link iyi ndipo ikani uthenga umene MTN kapena Airtel anakutumizirani:\n${o.link}` : ''}\n\nZikomo,\n${sign}`;
+      return `Wokondedwa ${o.name},\n\nTikukumbutsani kuti lendi yanu ya ${o.amount} ya ${o.unit} ${o.late ? `yachedwa kuyambira pa ${d}` : `iyenera kulipilidwa pa ${d}`}. Lipilani pa MTN MoMo kapena Airtel Money mu Landlord Hub, kapena ku ${o.phone}.\n\nNgati mwalipira kale, musasamale uthengawu.${o.link ? `\n\nNgati mufuna, mukalipira dinani link iyi ndipo ikani uthenga umene MTN kapena Airtel anakutumizirani:\n${o.link}` : ''}\n\nZikomo,\n${sign}`;
     if (lang === 'bem')
-      return `Ba ${o.name},\n\nTulemicinkulako ukuti ubukode bwenu bwa ${o.amount} ubwa ${o.unit} ${o.late ? `bwachelwa ukutula pa ${d}` : `bulefwaikwa pa ${d}`}. Lipileni pa MTN MoMo nangu Airtel Money muli Landlord Hub, nangu kuli ${o.phone}.\n\nNga mwalilipila kale, mwilasakamana pali ili lyashi.${o.link ? `\n\nNga mwalipila, tinikeni pali iyi link no kubikamo ubutumwa MTN nangu Airtel yamutumine:\n${o.link}` : ''}\n\nNatotela,\n${sign}`;
-    return `Dear ${o.name},\n\nRE: RENT ${o.late ? 'OVERDUE' : 'REMINDER'} – ${o.unit.toUpperCase()}\n\nThis is a reminder that your rent of ${o.amount} ${o.late ? `was due on ${d} and is now overdue` : `is due on ${d}`}. Kindly make payment by MTN MoMo or Airtel Money through Landlord Hub, or to ${o.phone}.\n\nIf you have already made this payment, please disregard this message.${o.link ? `\n\nOnce you have paid, kindly tap the link below and paste the message MTN or Airtel sent you, so that your payment can be confirmed:\n\n${o.link}` : ''}\n\nYours faithfully,\n${sign}`;
+      return `Ba ${o.name},\n\nTulemicinkulako ukuti ubukode bwenu bwa ${o.amount} ubwa ${o.unit} ${o.late ? `bwachelwa ukutula pa ${d}` : `bulefwaikwa pa ${d}`}. Lipileni pa MTN MoMo nangu Airtel Money muli Landlord Hub, nangu kuli ${o.phone}.\n\nNga mwalilipila kale, mwilasakamana pali ili lyashi.${o.link ? `\n\nNga mulefwaya, pa numa ya kulipila tinikeni pali iyi link no kubikamo ubutumwa MTN nangu Airtel yamutumine:\n${o.link}` : ''}\n\nNatotela,\n${sign}`;
+    return `Dear ${o.name},\n\nRE: RENT ${o.late ? 'OVERDUE' : 'REMINDER'} – ${o.unit.toUpperCase()}\n\nThis is a reminder that your rent of ${o.amount} ${o.late ? `was due on ${d} and is now overdue` : `is due on ${d}`}. Kindly make payment by MTN MoMo or Airtel Money through Landlord Hub, or to ${o.phone}.\n\nIf you have already made this payment, please disregard this message.${o.link ? `\n\nOptional: to have your payment confirmed sooner, you may tap the link below after paying and paste the message MTN or Airtel sent you:\n\n${o.link}` : ''}\n\nYours faithfully,\n${sign}`;
   };
 
   // Placeholders filled in by the app: {tenant} {unit} {amount} {due} {phone} {signoff}.

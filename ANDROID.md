@@ -3,7 +3,17 @@
 The Android app is the same Landlord Hub, wrapped with [Capacitor](https://capacitorjs.com), plus one extra:
 it **reads the "money received" pop-ups from MTN MoMo, Airtel Money and Zamtel and takes the payment off the tenant's rent by itself**.
 
-It does **not** ask for SMS permission and never opens the messages inbox. It only sees the pop-up notifications of the phone's messages app, once the landlord turns on *Notification access* for it.
+Automatic recording sees only the pop-up notifications of the phone's messages app, once the landlord turns on *Notification access*. The SMS inbox is used for one thing only, the **Check** button below.
+
+## Check: the payment SMS shown inside the app
+
+On any tenant's page the landlord taps **Check for their payment message**; the tenant doesn't have to report anything (`LH.findTenantSms`: same amount, or the tenant's own number or name, since 10 days before the rent was due). If the tenant did report a payment, **Check** on it (Home or the tenant's page) looks around that time. The app explains why, asks for SMS permission the first time, then shows up to three matching messages with **Confirm this is the payment** and **Not this one**. The landlord never leaves the app or copies anything.
+
+- `SmsReaderPlugin.findPayments` asks the inbox only for senders containing MoMo, MTN, Airtel, Zamtel or Kwacha, within 3 days of the payment, and passes on only "money received" messages.
+- `LH.findPaymentSms` (`core.js`) keeps the ones with the same amount and ranks them by time, and by ID on the same network. It does **not** filter by the tenant's name: MTN → Airtel arrives from "NFS SETTLEMENT ACCOUNT".
+- A message already used for a confirmed payment can't be used again.
+- The payment's status stays `confirmed` (balances depend on it), with `verified: 'sms'`, `smsTxn` and `smsDate` added. The message text is not saved or uploaded.
+- Permission refused or nothing found: the landlord can still **Confirm manually**. Browsers and iPhones can't read SMS, so the website keeps the paste box.
 
 ## How automatic payments work
 
@@ -136,7 +146,7 @@ Use the test numbers in `local/firebase-test-login.txt` (they never send an SMS)
 
 ## Things to know
 
-- **Google Play:** the app no longer uses SMS permissions, which Google rarely allows. Notification access is allowed, but Google will ask you to explain in the Play Console why the app needs it ("to record rent payments from mobile money notifications"). The most reliable route later is still the MTN MoMo / Airtel Money payment APIs.
+- **Google Play:** `READ_SMS` is a restricted permission. Google must approve a declaration in the Play Console before an app using it can be published, and may refuse. The closest permitted use is "SMS-based money management". It needs a public privacy policy. If Google refuses, remove `READ_SMS` from `AndroidManifest.xml` and the `inbox` part of `native.js`: Check then goes back to the paste box. Notification access also needs explaining there. The most reliable route later is still the MTN MoMo / Airtel Money payment APIs.
 - **iPhone:** Apple never lets apps read other apps' notifications or SMS, so this only works on Android.
 - **Real messages:** the reader was written from the usual MTN, Airtel and Zamtel wording. If a real payment ends up in the "not saved" list or isn't picked up, check the sender name your messages app shows; it must contain MoMo, MTN, Airtel or Zamtel (see `TRUSTED_SENDER` in `SmsStore.java` and `app.js`). Check it with a few real "money received" messages and adjust `LH.parseMoneySms` in `core.js` if any are missed.
 - **One phone:** records are still kept on the phone. Before several landlords or caretakers share data, the app needs the shared online database.
