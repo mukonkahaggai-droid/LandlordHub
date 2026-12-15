@@ -413,8 +413,8 @@
   /* ---------- Checklist for pop-ups from the networks (Android app) ----------
      A pop-up is only read as a payment when it passes every check for the network that sent it:
      - Sender: named Airtel Money (any spelling or capitals), MoMo / MTN, or Zamtel. Never a phone number.
-     - Airtel Money: the message starts "You have received". This covers Airtel → Airtel ("… from 770328917
-       MWANSA SINKALA …", matched by the number) and MTN → Airtel ("… from Ireen Mooka. Txn. ID …", matched
+     - Airtel Money: the message starts "You have received". This covers Airtel → Airtel ("… from 770000222
+       JOHN PHIRI …", matched by the number) and MTN → Airtel ("… from Ruth Tembo. Txn. ID …", matched
        by the name). The second message of an MTN → Airtel transfer ("Money received … from 0245971 NFS
        SETTLEMENT ACCOUNT …") is ignored, so the money is counted once.
      - MTN MoMo: the message starts "Y'ello" (or Yello / Yellow), then "You have received".
@@ -448,8 +448,8 @@
 
   /* ---------- Money SENT (the tenant's phone) ----------
      When a tenant pays rent, their own MTN MoMo / Airtel Money / Zamtel pop-up says the money was sent,
-     and to whom: "You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K10. Txn. ID : MP2612…",
-     "You have transferred 1.00 ZMW to Priscilla Mubanga (260765785968) … Financial Transaction ID: 1108…".
+     and to whom: "You have sent Money to HAGGAI MUKONKA on 0763000333.Amount K10. Txn. ID : MP2612…",
+     "You have transferred 1.00 ZMW to Mary Banda (260765000111) … Financial Transaction ID: 1108…".
      The first check is the name it went to: it must be the landlord's (LH.paidToLandlord). */
   LH.parseSentSms = function (text) {
     const s = String(text || '').replace(/\s+/g, ' ').trim();
@@ -469,7 +469,7 @@
     const ph = toPart.match(FULL) || toPart.match(BARE);
     const words = toPart.replace(/\(?\+?\d[\d\s-]*\)?/g, ' ').replace(/\bon\b.*$/i, ' ').split(/[.,;:]/)[0];
     const name = (words.match(/[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,4}/) || [''])[0].replace(/\s+(on|at|via|the)$/i, '').trim() || null;
-    // Transaction ID (cut at the next sentence: "N34899.Your" → "N34899").
+    // Transaction ID (cut at the next sentence: "N10003.Your" → "N10003").
     const idm = s.match(/(?:Financial Transaction I[Dd]|Transaction\s*I[Dd]|Trans\.?\s*I[Dd]|Txn\.?\s*I[Dd]|TID|Ref(?:erence)?)\s*[:#.]?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-]{3,})/i);
     let ref = null;
     if (idm) { const parts = idm[1].split('.'); const keep = []; for (const p of parts) { if (!p || !/\d/.test(p)) break; keep.push(p); } ref = (keep.join('.') || '').toUpperCase() || null; } // IDs are capitals; some phones show pop-ups in small letters

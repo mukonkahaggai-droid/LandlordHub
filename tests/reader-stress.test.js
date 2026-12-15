@@ -33,7 +33,7 @@ const cases = [];
 const mess = (b) => { const r = rnd(); if (r < 0.15) return b.replace(/\. /g, '.\n'); if (r < 0.25) return b.replace(/ /g, (x) => (rnd() < 0.2 ? '  ' : x)); if (r < 0.32) return b.toLowerCase(); return b; };
 const add = (c) => cases.push({ ...c, body: mess(c.body), ref: c.ref && c.ref, refLower: false });
 
-// ---- Airtel Money (real shape): "You have sent Money to NAME on 07xxxxxxxx.Amount K10. Txn. ID : MP….Your available balance is K11.15"
+// ---- Airtel Money (real shape): "You have sent Money to NAME on 07xxxxxxxx.Amount K10. Txn. ID : MP….Your available balance is K20.00"
 for (let i = 0; i < 100; i++) {
   const toLandlord = rnd() < 0.6, name = toLandlord ? pick(LANDLORD_SPELLINGS) : pick(OTHERS), n = amountOf(), ph = phone();
   const id = `${pick(['MP', 'CI', 'PP'])}${int(240101, 261231)}.${digits(4)}.${pick('ABCDEFGHJKMNPQRSTUVWXYZ'.split(''))}${digits(5)}`;
@@ -76,9 +76,9 @@ const IGNORE = [
   () => ['MoMo', `You have bought a data bundle of K${int(10, 100)} for ${phone()}. New balance: ${int(1, 999)}.00 ZMW`],
   () => ['AirtelMoney', `Cash out of ZMW ${int(100, 2000)}.00 to agent HAGGAI MUKONKA successful. Fee ZMW 10.00`],
   () => ['MoMo', `Withdraw of ${int(100, 2000)}.00 ZMW at agent Haggai Mukonka successful. Financial Transaction ID: ${digits(11)}`],
-  () => [phone(), `You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K${int(1, 9000)}. Txn. ID : MP261210.1039.N${digits(5)}.Your available balance is K11.15`], // a text from a person
-  () => ['Mum', `You have sent Money to HAGGAI MUKONKA on 0763056780.Amount K${int(1, 9000)}. Txn. ID : MP261210.1039.N${digits(5)}.`],
-  () => ['AirtelMoney', 'Your available balance is K11.15'],
+  () => [phone(), `You have sent Money to HAGGAI MUKONKA on 0763000333.Amount K${int(1, 9000)}. Txn. ID : MP261210.1039.N${digits(5)}.Your available balance is K20.00`], // a text from a person
+  () => ['Mum', `You have sent Money to HAGGAI MUKONKA on 0763000333.Amount K${int(1, 9000)}. Txn. ID : MP261210.1039.N${digits(5)}.`],
+  () => ['AirtelMoney', 'Your available balance is K20.00'],
   () => ['MoMo', 'Your one-time code is ' + digits(6)],
 ];
 for (let i = 0; i < 60; i++) { const [from, body] = IGNORE[i % IGNORE.length](); add({ from, body, rent: false, ignore: true, kind: 'must ignore' }); }

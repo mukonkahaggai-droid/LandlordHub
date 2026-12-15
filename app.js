@@ -1402,7 +1402,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         { key: 'date', type: 'date', ask: () => 'When did they pay?', max: () => iso(T()),
           choices: () => [{ value: iso(T()), label: 'Today' }, { value: daysAgo(1), label: 'Yesterday' }],
           check: (v) => (!/^\d{4}-\d{2}-\d{2}$/.test(v) ? 'Please choose a date.' : v > iso(T()) ? "That date hasn't come yet. When did they pay?" : null), show: (v) => LH.fmtFormal(parse(v)) },
-        { key: 'ref', type: 'text', when: (a) => a.method !== 'Cash', optional: true, ask: (a) => `Do you have the ${a.method === 'Bank transfer' ? 'bank' : a.method} transaction ID? You can skip this.`, placeholder: 'e.g. CI261123.1847.B42289',
+        { key: 'ref', type: 'text', when: (a) => a.method !== 'Cash', optional: true, ask: (a) => `Do you have the ${a.method === 'Bank transfer' ? 'bank' : a.method} transaction ID? You can skip this.`, placeholder: 'e.g. CI261123.1847.B10004',
           check: (v) => (String(v).length <= 60 ? null : 'That is too long for a transaction ID.'), show: (v) => v || 'Skipped' },
       ],
       summary: (a) => { const t = byId(state.tenants, a.tenant); return [['From', t.name, 'tenant'], ['Amount', money(a.amount), 'amount'], ['Paid by', a.method, 'method'], ['Date', LH.fmtFormal(parse(a.date)), 'date'], ...(a.method !== 'Cash' ? [['Transaction ID', a.ref || 'None', 'ref']] : [])]; },
