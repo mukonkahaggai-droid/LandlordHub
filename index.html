@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- Only the app's own code, and Google's for signing in, may run or be reached from this page. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://www.recaptcha.net/recaptcha/ https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://www.gstatic.com https://www.google.com; connect-src 'self' https://*.googleapis.com https://www.google.com https://www.recaptcha.net; frame-src https://www.google.com https://recaptcha.google.com https://www.recaptcha.net https://*.firebaseapp.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Landlord Hub</title>
   <meta name="description" content="Rent management for Zambian landlords, caretakers and tenants.">
   <meta name="theme-color" content="#7e0223">
@@ -15,7 +18,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="styles.css">
   <!-- Light by default; Dark, or Same as phone, when chosen in Settings. Set before the page draws, so it never flashes. -->
-  <script>try { var t = localStorage.getItem('landlordhub.theme'); if (t === 'dark' || (t === 'system' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
+  <script src="theme.js"></script>
 </head>
 <body>
   <div id="app"><div class="loader" role="status" aria-live="polite"><div class="loader-box"><div class="loader-badge"><div class="logo" aria-hidden="true"></div></div><p>Getting your records ready…</p></div></div></div>

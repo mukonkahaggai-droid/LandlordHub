@@ -37,11 +37,15 @@ service cloud.firestore {
     // Records a tenant or caretaker creates may only carry the app's own fields, at sensible lengths,
     // under their own id, so a changed app can't stuff extra or oversized data into the landlord's records.
     function short(d, k, n) { return d.get(k, null) == null || (d.get(k, null) is string && d.get(k, null).size() <= n); }
-    function ownId(d, id) { return d.get('id', id) == id; }
+    // Plain ids only: the app puts ids into its pages, so one carrying web code is refused here.
+    function ownId(d, id) { return d.get('id', id) == id && id.matches('^[A-Za-z0-9_-]{1,64}$'); }
+    function isDay(v) { return v is string && v.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'); }
+    function numOrNone(d, k) { return d.get(k, null) == null || d.get(k, null) is number; }
+    function stamped(d) { return isDay(d.get('date', null)) && numOrNone(d, 'at') && numOrNone(d, '_o'); }
     function memberPayment(d, id) {
       return d.keys().hasOnly(['id', 'tenantId', 'tenancyId', 'propertyId', 'amount', 'date', 'method', 'ref', 'by', 'byName',
           'status', 'proof', 'note', 'at', 'receipt', '_o'])
-        && ownId(d, id) && short(d, 'date', 10) && short(d, 'method', 40) && short(d, 'ref', 60) && short(d, 'byName', 80)
+        && ownId(d, id) && stamped(d) && short(d, 'method', 40) && short(d, 'ref', 60) && short(d, 'byName', 80)
         && short(d, 'proof', 120) && short(d, 'note', 300) && short(d, 'receipt', 40) && short(d, 'tenancyId', 60);
     }
 
@@ -57,7 +61,7 @@ service cloud.firestore {
         && d.status == 'pending' && d.by == 'link' && isAmount(d.amount)
         && d.keys().hasOnly(['id', 'tenantId', 'tenancyId', 'propertyId', 'amount', 'date', 'method', 'ref', 'by', 'byName',
             'status', 'note', 'at', 'link', 'sms', 'sentAt', 'fromPhone', 'toPhone', '_o'])
-        && ownId(d, id) && short(d, 'date', 10) && short(d, 'method', 40) && short(d, 'ref', 60) && short(d, 'byName', 80)
+        && ownId(d, id) && stamped(d) && short(d, 'method', 40) && short(d, 'ref', 60) && short(d, 'byName', 80)
         && short(d, 'note', 300) && short(d, 'sms', 800) && short(d, 'sentAt', 16) && short(d, 'fromPhone', 20) && short(d, 'toPhone', 20);
     }
 
@@ -186,12 +190,13 @@ service cloud.firestore {
               && request.resource.data.propertyId == member(lid).propertyId
               && request.resource.data.status == 'open'
               && request.resource.data.keys().hasOnly(['id', 'tenantId', 'propertyId', 'category', 'text', 'status', 'date', '_o'])
-              && ownId(request.resource.data, rid) && short(request.resource.data, 'category', 40)
-              && short(request.resource.data, 'text', 1000) && short(request.resource.data, 'date', 10));
+              && ownId(request.resource.data, rid) && stamped(request.resource.data) && short(request.resource.data, 'category', 40)
+              && short(request.resource.data, 'text', 1000));
         // A caretaker can only move a repair along (open → in progress → done) on their properties.
         allow update: if isLandlord(lid)
           || (caretakerHas(lid, resource.data.propertyId)
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedBy'])
+              && short(request.resource.data, 'updatedBy', 80) && (numOrNone(request.resource.data, 'updatedAt') || short(request.resource.data, 'updatedAt', 40))
               && request.resource.data.status in ['open', 'progress', 'done']);
         allow delete: if isLandlord(lid);
       }
@@ -210,11 +215,11 @@ service cloud.firestore {
               && request.resource.data.read == false
               && isMessageText(request.resource.data.text)
               && request.resource.data.keys().hasOnly(['id', 'tenantId', 'propertyId', 'from', 'about', 'promise', 'text', 'date', 'at', 'read', '_o'])
-              && ownId(request.resource.data, mid) && short(request.resource.data, 'about', 60)
-              && short(request.resource.data, 'promise', 10) && short(request.resource.data, 'date', 10));
+              && ownId(request.resource.data, mid) && stamped(request.resource.data) && short(request.resource.data, 'about', 60)
+              && (request.resource.data.get('promise', null) == null || isDay(request.resource.data.promise)));
         // The landlord can mark a tenant's message as read; a tenant can mark the landlord's as read.
         // Nobody can change what was said.
-        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) && request.resource.data.read is bool
           && ((isLandlord(lid) && resource.data.from == 'tenant')
               || (isTenant(lid) && resource.data.tenantId == member(lid).refId && resource.data.from == 'landlord'));
         allow delete: if isLandlord(lid);
@@ -225,8 +230,8 @@ service cloud.firestore {
         // Tenants and caretakers can add to the log (e.g. "Esther recorded K500 cash"), never read or change it.
         allow create: if isLandlord(lid) || (isMember(lid) && request.resource.data.byPhone == myPhone()
           && request.resource.data.keys().hasOnly(['id', 'date', 'who', 'text', 'at', 'byPhone', '_o'])
-          && ownId(request.resource.data, aid) && short(request.resource.data, 'who', 80)
-          && short(request.resource.data, 'text', 300) && short(request.resource.data, 'date', 10));
+          && ownId(request.resource.data, aid) && stamped(request.resource.data) && short(request.resource.data, 'who', 80)
+          && short(request.resource.data, 'text', 300));
       }
 
       match /deductions/{did} {

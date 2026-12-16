@@ -136,7 +136,7 @@ check('Landlord checks alone: someone else with the same amount is not a match; 
 
 check('Reminder carries the link only when there is one', () => {
   const o = { name: 'Mary', amount: 'K600', unit: 'Flat 1', due: new Date(2026, 11, 20), late: false, phone: '0966 123 456' };
-  for (const l of ['en', 'bem', 'nya']) { assert.ok(LH.reminderText(l, { ...o, link: 'https://x/#/pay/abc' }).includes('https://x/#/pay/abc')); assert.ok(!/undefined|null/.test(LH.reminderText(l, o))); }
+  assert.ok(LH.reminderText({ ...o, link: 'https://x/#/pay/abc' }).includes('https://x/#/pay/abc')); assert.ok(!/undefined|null/.test(LH.reminderText(o)));
 });
 check('Link codes are long and different', () => { const s = new Set(Array.from({ length: 500 }, LH.payToken)); assert.strictEqual(s.size, 500); s.forEach((x) => assert.ok(/^[A-Za-z2-9]{22}$/.test(x))); });
 console.log(`\n${n} checks passed`);

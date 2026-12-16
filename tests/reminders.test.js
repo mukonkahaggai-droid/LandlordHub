@@ -13,7 +13,7 @@ function check(name, fn) {
   catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + e.message); }
 }
 const money = (n) => 'K' + n.toLocaleString('en');
-const ALL = { before3: true, dueDay: true, late3: true, weekly: false };
+const ALL = { before5: false, before3: true, dueDay: true, late3: true, weekly: false };
 const now = new Date(2026, 10, 20, 14, 0); // 20 November 2026, 2 pm
 const d = (y, m, day) => new Date(y, m, day);
 const ten = (id, name, amount, due) => ({ id, name, place: 'Flat 1, Kabulonga Flats', amount, due });
@@ -48,6 +48,41 @@ check('nothing owed: no reminders', () => {
 });
 check('nothing more than 60 days ahead', () => {
   assert.deepStrictEqual(LH.planRentReminders([ten('T1', 'Chanda', 5500, d(2027, 3, 1))], ALL, now, money), []);
+});
+
+console.log('The usual days, and changing them');
+const FIVE = LH.REMIND_USUAL;
+check('the usual days are 5 and 3 days before, the due day and 3 days late', () => {
+  const p = LH.planRentReminders([ten('T1', 'Chanda', 5500, d(2026, 11, 1))], FIVE, now, money);
+  assert.deepStrictEqual(p.map((x) => x.kind), ['before5', 'before3', 'dueDay', 'late3']);
+  assert.deepStrictEqual(p.map(when), ['2026-11-26 9:00', '2026-11-28 9:00', '2026-12-01 9:00', '2026-12-04 9:00']);
+  assert.strictEqual(LH.remindWords(FIVE), '5 and 3 days before, on the due day, 3 days late');
+});
+check("one tenant's own days are used for that tenant only", () => {
+  const own = { ...ten('T2', 'Natasha', 3000, d(2026, 11, 1)), on: LH.remindClean({ before7: true, before5: false, before3: false, before1: true, dueDay: false, late3: false, weekly: false }) };
+  const p = LH.planRentReminders([ten('T1', 'Chanda', 5500, d(2026, 11, 1)), own], FIVE, now, money);
+  assert.deepStrictEqual(p.filter((x) => x.ids.includes('T2')).map((x) => x.kind), ['before7', 'before1']);
+  assert.ok(p.filter((x) => x.ids.includes('T1')).every((x) => ['before5', 'before3', 'dueDay', 'late3'].includes(x.kind)));
+});
+check("the tenant's own phone speaks to the tenant", () => {
+  const [p] = LH.planRentReminders([ten('T1', 'Chanda', 1500, d(2026, 11, 1))], FIVE, now, money, 60, true);
+  assert.strictEqual(p.title, 'Rent due in 5 days');
+  assert.ok(p.body.startsWith('Your rent of K1,500 for Flat 1, Kabulonga Flats is due on 1 December 2026.'), p.body);
+});
+check('older saved settings: 5 days comes back, unless reminders before the due date were off', () => {
+  assert.strictEqual(LH.remindUpgrade({ before3: true, dueDay: true, late3: true, weekly: false, v2: true }).before5, true);
+  const off = LH.remindUpgrade({ before3: false, dueDay: true, late3: false, weekly: true, v2: true });
+  assert.deepStrictEqual([off.before5, off.before3, off.late3, off.weekly], [false, false, false, true]);
+  const kept = LH.remindUpgrade({ before5: false, before3: true, v2: true, v3: true });
+  assert.strictEqual(kept.before5, false); // a later choice is never changed back
+});
+check('the day a reminder is needed from', () => {
+  const s = (on, today) => { const x = LH.remindSince(on, d(2026, 11, 10), today); return x && LH.iso(x); };
+  assert.strictEqual(s(FIVE, d(2026, 11, 4)), null);
+  assert.strictEqual(s(FIVE, d(2026, 11, 6)), '2026-12-05');
+  assert.strictEqual(s(FIVE, d(2026, 11, 8)), '2026-12-07');
+  assert.strictEqual(s(FIVE, d(2026, 11, 20)), '2026-12-13');
+  assert.strictEqual(s({ ...FIVE, weekly: true }, d(2026, 11, 21)), '2026-12-20');
 });
 
 console.log('Wording and grouping');

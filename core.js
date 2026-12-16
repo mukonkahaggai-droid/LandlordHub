@@ -53,7 +53,11 @@
   LH.waLink = (p, text) => (p ? `https://wa.me/${LH.intl(p)}` : 'https://wa.me/') + `?text=${encodeURIComponent(text)}`;
   LH.smsLink = (p, text) => `sms:+${LH.intl(p)}?body=${encodeURIComponent(text)}`;
 
-  LH.uid = (prefix) => prefix + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 6);
+  // Ids for new records: the time, then 10 letters and digits from the phone's secure random numbers, so they never clash and can't be guessed.
+  LH.uid = (prefix) => {
+    const b = new Uint8Array(10); (window.crypto || globalThis.crypto).getRandomValues(b);
+    return prefix + Date.now().toString(36).slice(-4) + Array.from(b, (x) => (x % 36).toString(36)).join('');
+  };
 
   /* ---------- Ledger ----------
      Monthly units are charged every month on the tenant's due day.
@@ -77,9 +81,10 @@
         const first = new Date(y, m, 1), last = new Date(y, m + every - 1, 1);
         const n = term ? 1 : every; // a term's rent is already per term
         const r = LH.rateAt(u, first); // the rent in force when this period starts
+        const due = LH.dueOn(y, m, t.dueDay);
         out.push({
           start: first, months: term ? 4 : every,
-          due: LH.dueOn(y, m, t.dueDay),
+          due: due < s ? s : due, // nobody is late for days before they moved in
           rent: r.rent * n,
           service: r.service * n,
           amount: (r.rent + r.service) * n,
@@ -167,17 +172,8 @@
   };
   // The tenancy a person has now (or had last), and its space.
   LH.currentTenancy = (state, t) => { const tns = LH.tenanciesOf(state, t); return tns.find((x) => !x.moveOut) || tns[tns.length - 1] || null; };
-  // Where the next rent period starts for a tenancy (used when someone moves): { next, lastDay }.
-  LH.nextPeriodStart = function (state, tn, today) {
-    const u = LH.spaceOf(state, tn);
-    const ps = LH.periods({ since: tn.chargeFrom || tn.moveIn, ended: null, dueDay: tn.dueDay, every: tn.every }, u, today);
-    const cur = ps[ps.length - 1];
-    if (!cur) { const d = LH.parse(tn.chargeFrom || tn.moveIn); return { next: d, lastDay: LH.addDays(d, -1) }; }
-    const next = new Date(cur.start.getFullYear(), cur.start.getMonth() + cur.months, 1);
-    return { next, lastDay: LH.addDays(next, -1) };
-  };
 
-  /* ---------- Starting, moving and ending tenancies ----------
+  /* ---------- Starting and ending tenancies ----------
      The person record keeps a copy of their current tenancy (space, move-in date, due day, deposit,
      and "ended" when they have no current home) so screens can show it quickly. */
   LH.mirrorTenancy = function (state, t) {
@@ -223,18 +219,6 @@
     LH.mirrorTenancy(state, t);
     return tn;
   };
-  // Moving to another space: the new space is theirs straight away; rent switches at the next period.
-  LH.moveTenancy = function (state, t, unitId, today) {
-    const old = LH.currentTenancy(state, t); if (!old || old.moveOut || old.unitId === unitId) return null;
-    const u = (state.units || []).find((x) => x.id === unitId); if (!u) return null;
-    const np = LH.nextPeriodStart(state, old, today);
-    let from = np.next;
-    // Bed spaces are charged per term: start at the first term that begins on or after that day.
-    if (u.period === 'term') { from = new Date(from.getFullYear(), from.getMonth() + ((4 - (from.getMonth() % 4)) % 4), 1); }
-    old.moveOut = LH.iso(today); old.chargeTo = LH.iso(LH.addDays(from, -1)); old.space = LH.spaceCopy(LH.spaceOf(state, old)) || old.space;
-    return LH.startTenancy(state, t, unitId, LH.iso(today), { dueDay: old.dueDay, every: old.every, deposit: old.deposit, chargeFrom: LH.iso(from) });
-  };
-
   /* Brings older records up to date: rooms (spaces grouped into rooms; a flat or shop is a room with
      one space), one tenancy per tenant, and each payment linked to its tenancy. Safe to run again. */
   LH.migrate = function (state) {
@@ -278,6 +262,22 @@
     return changed;
   };
 
+  // The first rent period still to come that the money paid so far doesn't cover in full.
+  // → { period, left: what is still to pay on it, covered: the last future period already paid }
+  LH.nextUnpaid = function (state, t, today, o) {
+    let months = Math.min(600, o.months);
+    for (let k = 0; k < 3; k++, months *= 2) {
+      const list = LH.tenantPeriods(state, t, new Date(today.getFullYear(), today.getMonth() + months + 1, 0));
+      let left = o.paid, covered = null;
+      for (let i = 0; i < list.length; i++) {
+        if (left < list[i].amount - 0.001) return { period: list[i], left: list[i].amount - left, covered };
+        left -= list[i].amount; if (i >= o.from && list[i].amount > 0) covered = list[i];
+      }
+      if (t.ended) break; // no more rent to come
+    }
+    return { period: null, left: 0, covered: null };
+  };
+
   LH.account = function (state, t, today) {
     const ctn = LH.currentTenancy(state, t);
     const u = (ctn && LH.spaceOf(state, ctn)) || state.units.find((x) => x.id === t.unitId);
@@ -299,18 +299,24 @@
       else { p.paidAmt = rem; rem = 0; p.state = p.paidAmt > 0 ? 'partial' : 'unpaid'; if (!oldest) oldest = p; }
     }
     const cur = ps[ps.length - 1];
-    const res = { unit: u, periods: ps, payments: pays, charged, paid, balance, per, current: cur, daysLate: 0, aheadUntil: null };
-
-    if (!cur) { const from = LH.parse((ctn && (ctn.chargeFrom || ctn.moveIn)) || t.since); res.status = 'paid'; res.dueDate = LH.dueOn(from.getFullYear(), from.getMonth(), plan.dueDay); return res; }
+    /* overdue: the part of the balance whose due day has passed (this period's rent may not be due yet).
+       nextAmount: what is left to pay on dueDate, after any part payment or credit. */
+    const round = (n) => Math.round(n * 100) / 100;
+    const overdue = round(ps.reduce((s, p) => s + (p.state !== 'paid' && p.due < today ? p.amount - p.paidAmt : 0), 0));
+    const res = { unit: u, periods: ps, payments: pays, charged, paid, balance, overdue, per, current: cur, daysLate: 0, aheadUntil: null, nextAmount: overdue || balance };
 
     if (balance <= 0) {
       res.status = 'paid';
-      const extra = Math.floor(-balance / per + 0.0001);
-      const base = cur.due;
-      res.dueDate = LH.dueOn(base.getFullYear(), base.getMonth() + step * (extra + 1), plan.dueDay);
-      if (extra >= 1) {
-        const until = new Date(base.getFullYear(), base.getMonth() + step * extra + (u.period === 'term' ? 0 : step - 1), 1);
-        res.aheadUntil = u.period === 'term' ? LH.termLabel(until) : LH.monthLabel(until);
+      // Spend the credit on the rent to come, at the rent in force then (a booked rent increase counts).
+      const next = LH.nextUnpaid(state, t, today, { paid, from: ps.length, months: step * (per > 0 ? Math.ceil(-balance / per) + 2 : 2) });
+      if (next.period) { res.dueDate = next.period.due; res.nextAmount = round(next.left); }
+      else {
+        const base = cur ? cur.due : LH.parse((ctn && (ctn.chargeFrom || ctn.moveIn)) || t.since);
+        res.dueDate = LH.dueOn(base.getFullYear(), base.getMonth() + (cur ? step : 0), plan.dueDay); res.nextAmount = per;
+      }
+      if (next.covered && -balance > 0) {
+        const c = next.covered.start;
+        res.aheadUntil = u.period === 'term' ? LH.termLabel(c) : LH.monthLabel(new Date(c.getFullYear(), c.getMonth() + next.covered.months - 1, 1));
       }
     } else {
       res.dueDate = oldest.due;
@@ -341,11 +347,11 @@
       if (/\b(you have sent|sent to|you paid|payment to|withdraw|airtime|bundle)\b/i.test(own)) continue;
       // Amount: the first ZMW/K figure that isn't a balance or a fee.
       let amount = null;
-      const re = /(?:ZMW|ZK|K)\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi; let m;
+      const re = /\b(?:ZMW|ZK|K)\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)|\b([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s?(?:ZMW|ZK)\b(?!\s?[0-9])/gi; let m;
       while ((m = re.exec(s))) {
         const before = s.slice(Math.max(0, m.index - 22), m.index).toLowerCase();
         if (/bal|balance|fee|charge|levy/.test(before)) continue;
-        amount = Number(m[1].replace(/,/g, '')); break;
+        amount = Number((m[1] || m[2]).replace(/,/g, '')); break;
       }
       if (!(amount > 0)) continue;
       // The sender's number: looked for first in the "from …" part (before the transaction ID or balance),
@@ -370,6 +376,8 @@
         if (dt[1]) date = `${dt[1]}-${dt[2]}-${dt[3]}`;
         else { const y = dt[6].length === 2 ? '20' + dt[6] : dt[6]; date = `${y}-${String(dt[5]).padStart(2, '0')}-${String(dt[4]).padStart(2, '0')}`; }
       }
+      // Airtel writes the day only inside its transaction ID: "CI261117.1413.…" is 17 November 2026.
+      if (!date) date = (LH.smsTime(s) || '').slice(0, 10) || null;
       // Which wallet received it: named in the message, otherwise the app uses the landlord's own network.
       const net = /financial transaction id|momo from mtn/i.test(s) ? 'MTN' : /airtel/i.test(s) ? 'Airtel' : /zamtel|kwacha/i.test(s) ? 'Zamtel' : /mtn|momo/i.test(s) ? 'MTN' : null;
       out.push({ raw, amount, phone, name, ref: id ? id[1].replace(/\.$/, '') : null, date, net });
@@ -377,16 +385,59 @@
     return out;
   };
 
-  /* ---------- Rent reminders for the landlord (Android notifications) ----------
-     Plans the phone notifications that remind the landlord to send rent reminders: 3 days before the
-     due date, on the due day, 3 days late, and (if chosen) every week after that, at 9:00. Only tenants
-     who still owe that rent are included; tenants due the same day share one notification.
-     owing: [{ id, name, place, amount, due (Date) }]   on: { before3, dueDay, late3, weekly }
-     Returns [{ id, at, kind, ids, title, body }] for times after `now`, at most `days` ahead. */
-  LH.planRentReminders = function (owing, on, now, money, days) {
+  /* ---------- When rent reminders go out ----------
+     Usual: 5 days and 3 days before the due date, on the due day and 3 days late. The landlord changes the
+     usual days for everyone (state.reminders) or for one tenant in their details (tenant.remind). A tenant
+     chooses the days for their own phone. */
+  LH.REMIND_DAYS = [
+    { key: 'before7', days: -7, name: '7 days before', title: 'Rent due in 7 days' },
+    { key: 'before5', days: -5, name: '5 days before', title: 'Rent due in 5 days' },
+    { key: 'before3', days: -3, name: '3 days before', title: 'Rent due in 3 days' },
+    { key: 'before1', days: -1, name: '1 day before', title: 'Rent due tomorrow' },
+    { key: 'dueDay', days: 0, name: 'On the due day', title: 'Rent due today' },
+    { key: 'late3', days: 3, name: '3 days late', title: 'Rent 3 days late' },
+    { key: 'weekly', days: 10, name: 'Every week after that', title: 'Rent still unpaid' },
+  ];
+  LH.REMIND_USUAL = { before7: false, before5: true, before3: true, before1: false, dueDay: true, late3: true, weekly: false };
+  // Only the known days, each true or false; anything missing takes the usual choice.
+  LH.remindClean = (r) => { const out = {}; LH.REMIND_DAYS.forEach(({ key }) => { out[key] = r && typeof r[key] === 'boolean' ? r[key] : LH.REMIND_USUAL[key]; }); return out; };
+  // Brings saved settings up to date: 5 days before is on again, unless reminders before the due date had been turned off.
+  LH.remindUpgrade = function (r) {
+    if (r.v3) return r;
+    if (!r.v2) { r.before3 = r.before3 !== undefined ? r.before3 : r.before5 !== false; r.weekly = false; }
+    r.before5 = r.before3 !== false;
+    return Object.assign(r, LH.remindClean(r), { v2: true, v3: true });
+  };
+  // The days for one tenant: their own, or the landlord's usual ones.
+  LH.remindFor = (general, t) => LH.remindClean((t && t.remind) || general);
+  LH.remindSame = (a, b) => LH.REMIND_DAYS.every(({ key }) => !!a[key] === !!b[key]);
+  // "5 and 3 days before, on the due day, 3 days late"
+  LH.remindWords = function (on) {
+    const before = LH.REMIND_DAYS.filter((d) => d.days < 0 && on[d.key]).map((d) => -d.days), out = [];
+    if (before.length) out.push(`${before.length > 1 ? `${before.slice(0, -1).join(', ')} and ${before[before.length - 1]}` : before[0]} day${before.length === 1 && before[0] === 1 ? '' : 's'} before`);
+    if (on.dueDay) out.push('on the due day'); if (on.late3) out.push('3 days late'); if (on.weekly) out.push('then every week');
+    const s = out.join(', '); return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'No reminders';
+  };
+  // The latest reminder day that has come for rent due on `due` (null: none yet). A tenant who has had no
+  // reminder since that day still needs one.
+  LH.remindSince = function (on, due, today) {
+    let last = null;
+    const see = (d) => { if (d <= today && (!last || d > last)) last = d; };
+    LH.REMIND_DAYS.forEach((x) => { if (on[x.key] && x.key !== 'weekly') see(LH.addDays(due, x.days)); });
+    if (on.weekly) { const w = Math.floor((LH.daysBetween(due, today) - 3) / 7); if (w >= 1) see(LH.addDays(due, 3 + 7 * w)); }
+    return last;
+  };
+
+  /* ---------- Rent reminders as phone notifications (Android app) ----------
+     Plans the notifications at 9:00 on the chosen days. Only rent still owed is included; a landlord's tenants due
+     the same day share one notification.
+     owing: [{ id, name, place, amount, due (Date), on (this tenant's own days, if any) }]   on: the usual days
+     self: the tenant's own phone, so it speaks to them and opens the app to pay.
+     Returns [{ id, at, kind, ids, title, body }], soonest first, for times after `now`, at most `days` ahead. */
+  LH.planRentReminders = function (owing, on, now, money, days, self) {
     const horizon = LH.addDays(now, days || 60);
     const at9 = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9, 0, 0);
-    const KINDS = { before3: 'Rent due in 3 days', dueDay: 'Rent due today', late3: 'Rent 3 days late', weekly: 'Rent still unpaid' };
+    const KINDS = {}; LH.REMIND_DAYS.forEach((d) => { KINDS[d.key] = d.title; });
     const groups = {};
     const add = (kind, when, x) => {
       const at = at9(when);
@@ -396,17 +447,20 @@
     };
     owing.forEach((x) => {
       if (!(x.amount > 0) || !x.due) return;
-      if (on.before3) add('before3', LH.addDays(x.due, -3), x);
-      if (on.dueDay) add('dueDay', x.due, x);
-      if (on.late3) add('late3', LH.addDays(x.due, 3), x);
-      if (on.weekly) for (let w = 1; w <= 8; w++) add('weekly', LH.addDays(x.due, 3 + 7 * w), x);
+      const mine = x.on || on;
+      LH.REMIND_DAYS.forEach((d) => { if (mine[d.key] && d.key !== 'weekly') add(d.key, LH.addDays(x.due, d.days), x); });
+      if (mine.weekly) for (let w = 1; w <= 8; w++) add('weekly', LH.addDays(x.due, 3 + 7 * w), x);
     });
     // A stable number for each notification, so it can be replaced or cancelled later.
     const num = (s) => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 2000000000; return h + 1; };
-    return Object.keys(groups).sort().map((key) => {
+    return Object.keys(groups).sort((a, b) => groups[a].at - groups[b].at || (a < b ? -1 : 1)).map((key) => {
       const g = groups[key], it = g.items, one = it.length === 1;
       const total = it.reduce((s, x) => s + x.amount, 0);
-      const dueWord = g.kind === 'before3' ? `is due on ${LH.fmtFormal(it[0].due)}` : g.kind === 'dueDay' ? 'is due today' : 'is still unpaid';
+      const dueWord = /^before/.test(g.kind) ? `is due on ${LH.fmtFormal(it[0].due)}` : g.kind === 'dueDay' ? 'is due today' : 'is still unpaid';
+      if (self) {
+        return { id: num('me|' + key), at: g.at, kind: g.kind, ids: it.map((x) => x.id), title: KINDS[g.kind],
+          body: `Your rent of ${money(total)} for ${it[0].place} ${dueWord}. Tap to see how to pay. If you have already paid, please ignore this.` };
+      }
       const names = it.length <= 2 ? it.map((x) => x.name).join(' and ') : `${it[0].name}, ${it[1].name} and ${it.length - 2} more`;
       return {
         id: num(key), at: g.at, kind: g.kind, ids: it.map((x) => x.id),
@@ -690,23 +744,17 @@
   LH.payToken = function () {
     const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; // 56 letters; bytes from 224 up are skipped so every letter is equally likely
     const out = [];
-    while (out.length < 22) { const b = new Uint8Array(32); (globalThis.crypto || window.crypto).getRandomValues(b); for (const x of b) if (x < 224 && out.length < 22) out.push(abc[x % 56]); }
+    while (out.length < 22) { const b = new Uint8Array(32); (window.crypto || globalThis.crypto).getRandomValues(b); for (const x of b) if (x < 224 && out.length < 22) out.push(abc[x % 56]); }
     return out.join('');
   };
 
-  /* ---------- Messages ----------
-     Bemba and Nyanja are first drafts: have a native speaker review before launch. */
-  LH.LANGS = { en: 'English', bem: 'Bemba', nya: 'Nyanja' };
+  /* ---------- Messages ---------- */
   /* Every message to tenants is written formally and signed by the property's management
      ("Kabulonga Flats Management"), never with the landlord's own name. */
-  LH.reminderText = function (lang, o) {
-    const d = lang === 'en' ? LH.fmtFormal(o.due) : LH.fmtDay(o.due);
+  LH.reminderText = function (o) {
+    const d = LH.fmtFormal(o.due);
     const sign = o.signoff || 'The Management';
-    if (lang === 'nya')
-      return `Wokondedwa ${o.name},\n\nTikukumbutsani kuti lendi yanu ya ${o.amount} ya ${o.unit} ${o.late ? `yachedwa kuyambira pa ${d}` : `iyenera kulipilidwa pa ${d}`}. Lipilani pa MTN MoMo kapena Airtel Money mu Landlord Hub, kapena ku ${o.phone}.\n\nNgati mwalipira kale, musasamale uthengawu.${o.link ? `\n\nNgati mufuna, mukalipira dinani link iyi ndipo ikani uthenga umene MTN kapena Airtel anakutumizirani:\n${o.link}` : ''}\n\nZikomo,\n${sign}`;
-    if (lang === 'bem')
-      return `Ba ${o.name},\n\nTulemicinkulako ukuti ubukode bwenu bwa ${o.amount} ubwa ${o.unit} ${o.late ? `bwachelwa ukutula pa ${d}` : `bulefwaikwa pa ${d}`}. Lipileni pa MTN MoMo nangu Airtel Money muli Landlord Hub, nangu kuli ${o.phone}.\n\nNga mwalilipila kale, mwilasakamana pali ili lyashi.${o.link ? `\n\nNga mulefwaya, pa numa ya kulipila tinikeni pali iyi link no kubikamo ubutumwa MTN nangu Airtel yamutumine:\n${o.link}` : ''}\n\nNatotela,\n${sign}`;
-    return `Dear ${o.name},\n\nRE: RENT ${o.late ? 'OVERDUE' : 'REMINDER'} – ${o.unit.toUpperCase()}\n\nThis is a reminder that your rent of ${o.amount} ${o.late ? `was due on ${d} and is now overdue` : `is due on ${d}`}. Kindly make payment by MTN MoMo or Airtel Money through Landlord Hub, or to ${o.phone}.\n\nIf you have already made this payment, please disregard this message.${o.link ? `\n\nOptional: to have your payment confirmed sooner, you may tap the link below after paying and paste the message MTN or Airtel sent you:\n\n${o.link}` : ''}\n\nYours faithfully,\n${sign}`;
+    return `Dear ${o.name},\n\nRE: RENT ${o.late ? 'OVERDUE' : 'REMINDER'} – ${o.unit.toUpperCase()}\n\nThis is a reminder that your rent of ${o.amount} ${o.late ? `was due on ${d} and is now overdue` : `is due on ${d}`}. Kindly make payment by MTN MoMo or Airtel Money to ${o.phone}.\n\nIf you have already made this payment, please disregard this message.${o.link ? `\n\nOptional: to have your payment confirmed sooner, you may tap the link below after paying and paste the message MTN or Airtel sent you:\n\n${o.link}` : ''}\n\nYours faithfully,\n${sign}`;
   };
 
   // Placeholders filled in by the app: {tenant} {unit} {amount} {due} {phone} {signoff}.
@@ -776,19 +824,19 @@
         { id: 'U16', propertyId: 'P4', label: 'Shop 3', rent: 7500, service: 500, serviceName: 'Security & cleaning', period: 'month' },
       ],
       tenants: [
-        { id: 'T1', name: 'Chanda Mulenga', phone: '0965123344', unitId: 'U1', since: mo(14), dueDay: 1, deposit: 5500, lang: 'bem', p: 'ontime' },
-        { id: 'T2', name: 'Natasha Phiri', phone: '0971882301', unitId: 'U2', since: mo(9), dueDay: 1, deposit: 5500, lang: 'en', p: 'partial' },
-        { id: 'T3', name: 'Bwalya Mwansa', phone: '0954410987', unitId: 'U3', since: mo(20), dueDay: 1, deposit: 4800, lang: 'bem', p: 'late' },
-        { id: 'T4', name: 'Mutinta Hamoonga', phone: '0762231190', unitId: 'U4', since: mo(6), dueDay: 5, deposit: 4800, lang: 'en', p: 'ontime' },
-        { id: 'T5', name: 'Joseph Tembo', phone: '0979021876', unitId: 'U5', since: mo(2), dueDay: 1, deposit: 6500, lang: 'nya', p: 'ahead' },
-        { id: 'T6', name: 'Lubinda Akapelwa', phone: '0977112093', unitId: 'U6', since: mo(16), dueDay: 1, deposit: 6500, lang: 'en', p: 'arrears' },
-        { id: 'T7', name: 'Kondwani Lungu', phone: '0961200455', unitId: 'U7', since: termStart(1), dueDay: 7, deposit: 0, lang: 'nya', p: 'ontime' },
-        { id: 'T8', name: 'Mwape Kasonde', phone: '0778834521', unitId: 'U8', since: termStart(1), dueDay: 7, deposit: 0, lang: 'bem', p: 'partial' },
-        { id: 'T9', name: 'Precious Nkhoma', phone: '0965509871', unitId: 'U9', since: termStart(2), dueDay: 7, deposit: 0, lang: 'nya', p: 'ontime' },
-        { id: 'T10', name: 'Daliso Mbewe', phone: '0975567012', unitId: 'U10', since: termStart(1), dueDay: 7, deposit: 0, lang: 'nya', p: 'late' },
-        { id: 'T11', name: 'Kelvin Chileshe', phone: '0963378800', unitId: 'U13', since: mo(30), dueDay: 25, deposit: 7500, lang: 'en', p: 'ontime' },
-        { id: 'T12', name: 'Mutale Banda', phone: '0966540781', unitId: 'U14', since: mo(11), dueDay: 1, deposit: 18000, lang: 'en', p: 'ontime' },
-        { id: 'T13', name: 'Grace Zulu', phone: '0973301288', unitId: 'U15', since: mo(5), dueDay: 5, deposit: 9000, lang: 'bem', p: 'partial' },
+        { id: 'T1', name: 'Chanda Mulenga', phone: '0965123344', unitId: 'U1', since: mo(14), dueDay: 1, deposit: 5500, p: 'ontime' },
+        { id: 'T2', name: 'Natasha Phiri', phone: '0971882301', unitId: 'U2', since: mo(9), dueDay: 1, deposit: 5500, p: 'partial' },
+        { id: 'T3', name: 'Bwalya Mwansa', phone: '0954410987', unitId: 'U3', since: mo(20), dueDay: 1, deposit: 4800, p: 'late' },
+        { id: 'T4', name: 'Mutinta Hamoonga', phone: '0762231190', unitId: 'U4', since: mo(6), dueDay: 5, deposit: 4800, p: 'ontime' },
+        { id: 'T5', name: 'Joseph Tembo', phone: '0979021876', unitId: 'U5', since: mo(2), dueDay: 1, deposit: 6500, p: 'ahead' },
+        { id: 'T6', name: 'Lubinda Akapelwa', phone: '0977112093', unitId: 'U6', since: mo(16), dueDay: 1, deposit: 6500, p: 'arrears' },
+        { id: 'T7', name: 'Kondwani Lungu', phone: '0961200455', unitId: 'U7', since: termStart(1), dueDay: 7, deposit: 0, p: 'ontime' },
+        { id: 'T8', name: 'Mwape Kasonde', phone: '0778834521', unitId: 'U8', since: termStart(1), dueDay: 7, deposit: 0, p: 'partial' },
+        { id: 'T9', name: 'Precious Nkhoma', phone: '0965509871', unitId: 'U9', since: termStart(2), dueDay: 7, deposit: 0, p: 'ontime' },
+        { id: 'T10', name: 'Daliso Mbewe', phone: '0975567012', unitId: 'U10', since: termStart(1), dueDay: 7, deposit: 0, p: 'late' },
+        { id: 'T11', name: 'Kelvin Chileshe', phone: '0963378800', unitId: 'U13', since: mo(30), dueDay: 25, deposit: 7500, p: 'ontime' },
+        { id: 'T12', name: 'Mutale Banda', phone: '0966540781', unitId: 'U14', since: mo(11), dueDay: 1, deposit: 18000, p: 'ontime' },
+        { id: 'T13', name: 'Grace Zulu', phone: '0973301288', unitId: 'U15', since: mo(5), dueDay: 5, deposit: 9000, p: 'partial' },
       ],
       payments: [],
       notices: [
@@ -805,7 +853,7 @@
         { id: 'A1', date: LH.iso(LH.addDays(today, -3)), who: 'Haggai Mukonka', text: 'Sent "Water interruption on Saturday" to Kabulonga Flats' },
         { id: 'A2', date: LH.iso(LH.addDays(today, -6)), who: 'Esther Mumba', text: 'Marked "Window latch in Room 1" as in progress' },
       ],
-      reminders: { before3: true, dueDay: true, late3: true, weekly: false, v2: true },
+      reminders: { ...LH.REMIND_USUAL, v2: true, v3: true },
       remindedAt: {},
       receiptSeq: 0,
     };

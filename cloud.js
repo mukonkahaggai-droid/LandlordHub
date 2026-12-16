@@ -3,7 +3,7 @@
    online in Phase 3. The demo buttons on the sign-in screen never touch Firebase.
 
    The Firebase code is kept in vendor/firebase/ (not loaded from Google), so the app still opens
-   with no internet. Signing in needs internet once; after that the PIN or fingerprint is used.
+   with no internet. Signing in needs internet once; after that the person stays signed in, with a PIN lock if they set one.
 
    window.LHCloud:
      ready                 → true when Firebase loaded and is set up

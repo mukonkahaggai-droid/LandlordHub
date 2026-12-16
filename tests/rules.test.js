@@ -161,7 +161,7 @@ test('a tenant sees notices for their property and for everyone, not other prope
 
 test('a tenant can report their own payment as waiting for confirmation, nothing more', async () => {
   const db = as.tenant1();
-  const ok = { tenantId: 'T1', propertyId: 'P1', amount: 2000, status: 'pending', by: 'tenant', method: 'Zamtel Kwacha' };
+  const ok = { tenantId: 'T1', propertyId: 'P1', amount: 2000, status: 'pending', by: 'tenant', method: 'Zamtel Kwacha', date: '2026-11-23' };
   await assertSucceeds(db.collection(`${L}/payments`).add(ok));
   await assertFails(db.collection(`${L}/payments`).add({ ...ok, status: 'confirmed' }));
   await assertFails(db.collection(`${L}/payments`).add({ ...ok, tenantId: 'T2' }));
@@ -174,7 +174,7 @@ test('a tenant can report their own payment as waiting for confirmation, nothing
 
 test('a tenant can report a repair for their own home but not change repairs', async () => {
   const db = as.tenant1();
-  const ok = { tenantId: 'T1', propertyId: 'P1', text: 'Door lock broken', status: 'open' };
+  const ok = { tenantId: 'T1', propertyId: 'P1', text: 'Door lock broken', status: 'open', date: '2026-11-23' };
   await assertSucceeds(db.collection(`${L}/requests`).add(ok));
   await assertFails(db.collection(`${L}/requests`).add({ ...ok, tenantId: 'T2' }));
   await assertFails(db.collection(`${L}/requests`).add({ ...ok, status: 'done' }));
@@ -191,8 +191,8 @@ test("a tenant can't change their own tenancy or membership", async () => {
 
 test('a tenant can add to the activity log under their own number only', async () => {
   const db = as.tenant1();
-  await assertSucceeds(db.collection(`${L}/activity`).add({ text: 'Reported a payment', byPhone: PH.tenant1 }));
-  await assertFails(db.collection(`${L}/activity`).add({ text: 'Pretending', byPhone: PH.landlord }));
+  await assertSucceeds(db.collection(`${L}/activity`).add({ text: 'Reported a payment', byPhone: PH.tenant1, date: '2026-11-23' }));
+  await assertFails(db.collection(`${L}/activity`).add({ text: 'Pretending', byPhone: PH.landlord, date: '2026-11-23' }));
 });
 
 /* ---------- Caretaker ---------- */
@@ -216,7 +216,7 @@ test('a caretaker sees only their assigned properties', async () => {
 
 test('a caretaker can record cash only, for tenants in their properties', async () => {
   const db = as.caretaker();
-  const ok = { tenantId: 'T1', propertyId: 'P1', amount: 500, status: 'confirmed', by: 'caretaker', method: 'Cash', receipt: 'LH-2026-0004' };
+  const ok = { date: '2026-11-23', tenantId: 'T1', propertyId: 'P1', amount: 500, status: 'confirmed', by: 'caretaker', method: 'Cash', receipt: 'LH-2026-0004' };
   await assertSucceeds(db.collection(`${L}/payments`).add(ok));
   await assertFails(db.collection(`${L}/payments`).add({ ...ok, method: 'MTN MoMo' }));
   await assertFails(db.collection(`${L}/payments`).add({ ...ok, tenantId: 'T11', propertyId: 'P3' }));
@@ -257,7 +257,7 @@ test('a tenant sees notices sent to them personally, not to other tenants', asyn
 
 test('a tenant can message their landlord and read only their own conversation', async () => {
   const db = as.tenant1();
-  const ok = { tenantId: 'T1', propertyId: 'P1', from: 'tenant', about: 'rent', promise: '2026-11-27', text: "I'll pay K2,000 on Friday.", read: false };
+  const ok = { tenantId: 'T1', propertyId: 'P1', from: 'tenant', about: 'rent', promise: '2026-11-27', text: "I'll pay K2,000 on Friday.", read: false, date: '2026-11-23' };
   await assertSucceeds(db.collection(`${L}/messages`).add(ok));
   await assertFails(db.collection(`${L}/messages`).add({ ...ok, tenantId: 'T2' }));
   await assertFails(db.collection(`${L}/messages`).add({ ...ok, from: 'landlord' }));
@@ -322,6 +322,21 @@ test('what a tenant and a caretaker send from their own phones is accepted', asy
   // Caretaker: records cash with their own receipt series; moves a repair along.
   await assertSucceeds(c.collection('payments').doc('cp1').set({ id: 'cp1', tenantId: 'T2', propertyId: 'P1', amount: 500, date: '2026-11-23', method: 'Cash', ref: '', by: 'caretaker', byName: 'Esther Mumba', status: 'confirmed', receipt: 'LH-2026-C1-0001', at: 1, _o: 1 }));
   await assertSucceeds(c.collection('requests').doc('R1').update({ status: 'progress' }));
+});
+
+test('ids, dates and times that could break or attack the landlord\'s app are refused', async () => {
+  const t = as.tenant1().doc(L), bad = 'x"><img src=x onerror=alert(1)>';
+  const pay = { tenantId: 'T1', propertyId: 'P1', amount: 2500, date: '2026-11-23', method: 'Cash', by: 'tenant', status: 'pending' };
+  await assertFails(t.collection('payments').doc(bad).set({ ...pay, id: bad }));
+  await assertFails(t.collection('payments').doc(bad).set(pay));
+  await assertFails(t.collection('payments').doc('a'.repeat(65)).set(pay));
+  for (const date of ['soon', '<b>', 5, null, '2026-13-01']) await assertFails(t.collection('payments').doc('b1').set({ ...pay, date }));
+  const { date, ...noDate } = pay; await assertFails(t.collection('payments').doc('b1').set(noDate));
+  await assertFails(t.collection('payments').doc('b1').set({ ...pay, at: 'now' }));
+  await assertFails(t.collection('requests').doc(bad).set({ tenantId: 'T1', propertyId: 'P1', category: 'Other', text: 'x', status: 'open', date: '2026-11-23' }));
+  await assertFails(t.collection('messages').doc('b2').set({ tenantId: 'T1', propertyId: 'P1', from: 'tenant', text: 'x', read: false, date: '2026-11-23', promise: '<b>' }));
+  await assertFails(t.collection('messages').doc('M3').update({ read: 'x'.repeat(5000) }));
+  await assertSucceeds(t.collection('payments').doc('good_Id-1').set({ ...pay, id: 'good_Id-1', at: 1 }));
 });
 
 test('the landlord publishes who may sign in; nobody else can', async () => {

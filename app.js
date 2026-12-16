@@ -143,8 +143,13 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const byId = (arr, id) => arr.find((x) => x.id === id);
   const activeTenants = () => state.tenants.filter((t) => !t.ended);
-  const unitOf = (t) => byId(state.units, t.unitId);
-  const propOf = (u) => byId(state.properties, u.propertyId);
+  // A space or property that is gone (deleted, or not on this phone) still needs something to show.
+  const NO_PROP = { id: '', name: 'Past property', area: '', kind: 'flats' };
+  const unitOf = (t) => { const u = t && byId(state.units, t.unitId); if (u) return u; const tn = t && LH.currentTenancy(state, t); return (tn && LH.spaceOf(state, tn)) || { id: '', propertyId: (tn && tn.propertyId) || '', label: 'Past home', rent: 0, service: 0, period: 'month' }; };
+  const propOf = (u) => byId(state.properties, (u && u.propertyId) || '') || NO_PROP;
+  const tenantName = (id) => (byId(state.tenants, id) || { name: 'A past tenant' }).name;
+  // Where a payment belongs: the home the tenant had then, not the one they have now.
+  const placeOfPayment = (p) => { const tn = byId(state.tenancies || [], p.tenancyId || ''); return (tn && LH.spaceOf(state, tn)) || unitOf(byId(state.tenants, p.tenantId)); };
   // Properties still in use. A deleted property whose past tenants have rent records is kept, marked
   // deleted, so reports and tax totals stay right; it just no longer shows in lists or choices.
   const liveProps = () => state.properties.filter((p) => !p.deleted);
@@ -186,8 +191,8 @@
   const pill = (a) => `<span class="pill ${a.status}">${a.status === 'due' ? 'Due ' + fmtDay(a.dueDate) : STATUS[a.status]}</span>`;
   function statusLine(a) {
     if (a.status === 'paid') return a.aheadUntil ? `Paid up to ${a.aheadUntil}` : `Next due ${fmtDay(a.dueDate)}`;
-    if (a.status === 'overdue') return `${money(a.balance)} · ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`;
-    if (a.status === 'partial') return `${money(a.balance)} left · ${a.daysLate ? a.daysLate + ' days late' : 'due ' + fmtDay(a.dueDate)}`;
+    if (a.status === 'overdue') return `${money(a.overdue)} · ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`;
+    if (a.status === 'partial') return `${money(a.nextAmount)} left · ${a.daysLate ? `${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late` : 'due ' + fmtDay(a.dueDate)}`;
     const d = LH.daysBetween(T(), a.dueDate);
     return `${money(a.balance)} due ${d === 0 ? 'today' : 'in ' + d + ' day' + (d === 1 ? '' : 's')}`;
   }
@@ -274,6 +279,66 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
+  /* ---------- PIN lock ----------
+     Asked when the app opens, and when it comes back after 5 minutes away. Only a salted hash of the PIN is kept.
+     It keeps other people using this phone out of the app; it does not encrypt the records. */
+  const PIN = 'landlordhub.pin', PIN_TRIES = 'landlordhub.pintries', LOCK_AFTER = 5 * 6e4;
+  const pinReady = !!(window.crypto && window.crypto.subtle && window.TextEncoder);
+  const getPin = () => { try { const v = JSON.parse(lsGet(PIN)); return pinReady && v && v.hash && v.salt ? v : null; } catch (e) { return null; } };
+  const clearPin = () => { lsSet(PIN, null); lsSet(PIN_TRIES, null); };
+  const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+  async function pinHash(pin, salt, rounds) {
+    const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: rounds }, key, 256));
+  }
+  const pinField = (name, label) => `<label class="field"><span class="label">${label}</span><input class="input otp" name="${name}" type="password" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"></label>`;
+  const pinFields = () => pinField('pin', 'New 4-digit PIN') + pinField('pin2', 'Type it again');
+  async function savePin(f) {
+    const pin = String(f.get('pin') || '');
+    if (!/^\d{4}$/.test(pin)) { toast('A PIN is 4 numbers'); return false; }
+    if (pin !== f.get('pin2')) { toast("The two PINs don't match. Type them again."); return false; }
+    if (/^(\d)\1+$/.test(pin) || pin === '1234' || pin === '4321') { toast('That PIN is too easy to guess. Choose another one.'); return false; }
+    const b = new Uint8Array(16); crypto.getRandomValues(b); const salt = hex(b);
+    lsSet(PIN, JSON.stringify({ salt, rounds: 150000, hash: await pinHash(pin, salt, 150000) })); lsSet(PIN_TRIES, null);
+    return true;
+  }
+  // After 5 wrong tries: wait 30 seconds, then twice as long after each further wrong one (an hour at most).
+  let pinWhy = '', pinBusy = false;
+  async function checkPin(pin) {
+    const p = getPin(); if (!p) return true;
+    if (pinBusy) return false;
+    let tries = {}; try { tries = JSON.parse(lsGet(PIN_TRIES)) || {}; } catch (e) {}
+    const wait = Math.min(36e5, (tries.until || 0) - Date.now());
+    if (wait > 0) { pinWhy = `Too many wrong tries. Wait ${wait > 9e4 ? Math.ceil(wait / 6e4) + ' minutes' : Math.ceil(wait / 1000) + ' seconds'}.`; toast(pinWhy); return false; }
+    pinBusy = true;
+    let ok = false; try { ok = (await pinHash(String(pin || ''), p.salt, p.rounds)) === p.hash; } finally { pinBusy = false; }
+    if (ok) { lsSet(PIN_TRIES, null); pinWhy = ''; return true; }
+    const n = (tries.n || 0) + 1;
+    lsSet(PIN_TRIES, JSON.stringify({ n, until: n >= 5 ? Date.now() + Math.min(36e5, 3e4 * Math.pow(2, n - 5)) : 0 }));
+    pinWhy = n >= 5 ? 'Too many wrong tries. Wait a little, then try again.' : 'That PIN is not right. Try again.';
+    if (!document.getElementById('lock')) toast(pinWhy);
+    return false;
+  }
+  function showLock(step) {
+    let el = document.getElementById('lock');
+    if (!el) { el = document.createElement('div'); el.id = 'lock'; document.body.appendChild(el); }
+    document.body.classList.add('locked'); app.inert = true; sheetRoot.inert = true;
+    const logo = '<div class="logo auth-logo" role="img" aria-label="Landlord Hub"></div>';
+    const back = '<button class="btn ghost block mt-s" type="button" data-action="pinBack">Back</button>';
+    el.innerHTML = `<div class="auth"><div class="auth-box">${logo}${step === 'code'
+      ? `<h1>Enter your code</h1><p class="lede">We sent a 6-digit code by SMS to ${LH.prettyPhone(session.phone)}.</p><form data-form="unlockCode"><label class="field"><span class="sr">One-time code</span><input class="input otp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="••••••"></label><button class="btn primary block lg" type="submit">Open</button></form>${back}`
+      : step === 'erase' ? `<h1>Forgot your PIN?</h1><p class="lede">You didn't sign in with a phone number, so there is no other way to check it's you. You can only erase the records on this phone and start again. This can't be undone.</p><button class="btn danger block lg" data-action="pinErase">Erase and start again</button>${back}`
+      : `<h1>Enter your PIN</h1><form data-form="unlock"><label class="field"><span class="sr">4-digit PIN</span><input class="input otp" name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"></label><button class="btn primary block lg" type="submit">Open</button></form><button class="btn ghost block mt-s" type="button" data-action="pinForgot">Forgot PIN?</button>`}<p class="small lock-say" id="lock-say" role="alert"></p></div></div>`;
+    const f = el.querySelector('input'); if (f) setTimeout(() => f.focus(), 60);
+  }
+  const lockSay = (m) => { const el = document.getElementById('lock-say'); if (el) el.textContent = m || pinWhy; };
+  function unlock() { const el = document.getElementById('lock'); if (el) el.remove(); document.body.classList.remove('locked'); app.inert = false; sheetRoot.inert = false; pinWhy = ''; }
+  let awaySince = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { awaySince = Date.now(); return; }
+    if (session && getPin() && awaySince && Date.now() - awaySince > LOCK_AFTER && !document.getElementById('lock')) showLock();
+  });
+
   /* ---------- Routing & shell ---------- */
   const NAV = {
     landlord: [['home', 'Home', 'home'], ['tenants', 'Tenants', 'users'], ['properties', 'Properties', 'building'], ['notices', 'Notices', 'notice'], ['more', 'More', 'more']],
@@ -324,9 +389,9 @@
     if (session.role === 'landlord') {
       state.payments.filter((p) => p.status === 'pending').forEach((p) => {
         const t = byId(state.tenants, p.tenantId);
-        add('pay:' + p.id, 'wallet', `Confirm ${money(p.amount)} from ${t.name}`, `${p.method} · they say they've paid`, 'home');
+        add('pay:' + p.id, 'wallet', `Confirm ${money(p.amount)} from ${t ? t.name : 'a past tenant'}`, `${p.method} · they say they've paid`, 'home');
       });
-      late(activeTenants()).forEach(({ t, a }) => add(`late:${t.id}:${iso(a.dueDate)}`, 'clock', `${t.name} is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.balance)} owed · ${where(t)}`, 'tenant/' + t.id, 'warn'));
+      late(activeTenants()).forEach(({ t, a }) => add(`late:${t.id}:${iso(a.dueDate)}`, 'clock', `${t.name} is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.overdue)} late · ${where(t)}`, 'tenant/' + t.id, 'warn'));
       state.requests.filter((r) => r.status === 'open').forEach((r) => {
         const t = byId(state.tenants, r.tenantId);
         add('req:' + r.id, 'tool', `New repair: ${r.category}`, `${t ? t.name + ' · ' : ''}${fmtDay(parse(r.date))}`, 'requests');
@@ -337,11 +402,11 @@
         add('msg:' + m.id, 'chat', `${t.name}: ${snippet(m.text, 60)}`, m.promise ? `Will pay on ${fmtDay(parse(m.promise))}` : n ? `Reply to “${n.title}”` : `Message · ${fmtDay(parse(m.date))}`, 'tenant/' + t.id);
       });
     } else if (session.role === 'caretaker') {
-      late(careTenants()).forEach(({ t, a }) => add(`late:${t.id}:${iso(a.dueDate)}`, 'clock', `${t.name} is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.balance)} owed · ${where(t)}`, 'tenants', 'warn'));
+      late(careTenants()).forEach(({ t, a }) => add(`late:${t.id}:${iso(a.dueDate)}`, 'clock', `${t.name} is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.overdue)} late · ${where(t)}`, 'tenants', 'warn'));
     } else {
       const t = myTenant(), a = acct(t);
-      if (a.balance > 0 && a.daysLate > 0) add('owe:' + iso(a.dueDate), 'clock', `Your rent is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.balance)} to pay`, 'home', 'warn');
-      else if (a.balance > 0) { const d = LH.daysBetween(T(), a.dueDate); if (d <= 5) add('due:' + iso(a.dueDate), 'clock', `Rent due ${d === 0 ? 'today' : 'in ' + d + ' day' + (d === 1 ? '' : 's')}`, `${money(a.balance)} · ${fmtDay(a.dueDate)}`, 'home'); }
+      if (a.balance > 0 && a.daysLate > 0) add('owe:' + iso(a.dueDate), 'clock', `Your rent is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.overdue)} to pay`, 'home', 'warn');
+      else if (a.nextAmount > 0 && !t.ended) { const d = LH.daysBetween(T(), a.dueDate); if (d >= 0 && d <= remindAhead()) add('due:' + iso(a.dueDate), 'clock', `Rent due ${d === 0 ? 'today' : 'in ' + d + ' day' + (d === 1 ? '' : 's')}`, `${money(a.nextAmount)} · ${fmtDay(a.dueDate)}`, 'home'); }
       state.payments.filter((p) => p.tenantId === t.id && p.status === 'pending').forEach((p) => add('pend:' + p.id, 'wallet', `${money(p.amount)} waiting to be confirmed`, `${first(state.landlord.name)} will check it soon`, 'home'));
       const since = iso(LH.addDays(T(), -30));
       myNotices(t).filter((n) => n.date >= since).forEach((n) => add('notice:' + n.id, 'notice', n.title, `Notice · ${fmtDay(parse(n.date))}`, 'notices'));
@@ -360,7 +425,7 @@
   function notificationsSheet() {
     const list = notifications(), seen = new Set(getSeen());
     openSheet(`${sheetHead('Notifications')}
-      <div class="list">${list.map((n) => `<a class="row" href="#/${n.href}" data-action="closeSheet">
+      <div class="list">${list.map((n) => `<a class="row" href="#/${esc(n.href)}" data-action="closeSheet">
         <span class="tile ${n.tone}">${icon(n.ic)}</span>
         <div class="grow"><div class="title">${esc(n.title)}</div><div class="meta">${esc(n.meta)}</div></div>
         ${seen.has(n.id) ? icon('chev', 'sm faint') : '<span class="unread-dot" aria-label="New"></span>'}
@@ -398,7 +463,7 @@
     }
     const views = { landlord: L, tenant: TN, caretaker: C }[session.role];
     const view = views[a] || views.home;
-    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', reminders: 'more', activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', helper: 'home', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
+    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', reminders: TOP_ROUTE[session.role], activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', helper: 'home', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
     app.innerHTML = shell(view(b), active);
     const r = location.hash;
     if (r !== lastRoute) {
@@ -497,11 +562,13 @@
   window.addEventListener('resize', () => measureCollapse());
 
   /* ---------- Shared numbers ---------- */
-  function monthStats(y, m, tenants = activeTenants()) {
+  // Every tenant counts, past ones too, at every home they had; with a property, only that property's rent.
+  function monthStats(y, m, propertyId) {
     let expected = 0;
-    for (const t of tenants) for (const p of LH.periods(t, unitOf(t), T())) if (p.due.getFullYear() === y && p.due.getMonth() === m) expected += p.amount;
-    const ids = new Set(tenants.map((t) => t.id));
-    const received = sum(state.payments.filter((p) => p.status === 'confirmed' && ids.has(p.tenantId) && parse(p.date).getFullYear() === y && parse(p.date).getMonth() === m), (p) => p.amount);
+    const here = (u) => !propertyId || (u && u.propertyId === propertyId);
+    const homeOf = (p, t) => { const tn = p.tenancyId && byId(state.tenancies || [], p.tenancyId); return (tn && LH.spaceOf(state, tn)) || unitOf(t); };
+    for (const t of state.tenants) for (const p of LH.tenantPeriods(state, t, T())) if (here(homeOf(p, t)) && p.due.getFullYear() === y && p.due.getMonth() === m) expected += p.amount;
+    const received = sum(state.payments.filter((p) => p.status === 'confirmed' && here(placeOfPayment(p)) && parse(p.date).getFullYear() === y && parse(p.date).getMonth() === m), (p) => p.amount);
     const deductions = sum(deductionsIn(y, m), (d) => d.amount);
     return { expected, received, deductions };
   }
@@ -533,7 +600,7 @@
 
   function tenantRow(t, o = {}) {
     const a = acct(t);
-    return `<a class="row" href="#/${o.href || 'tenant/' + t.id}">
+    return `<a class="row" href="#/${esc(o.href || 'tenant/' + t.id)}">
       <span class="avatar">${initials(t.name)}</span>
       <div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${o.meta || esc(where(t))}</div>${(() => { const pr = promiseOf(t); return pr ? `<div class="meta promise${pr.past ? ' past' : ''}">${esc(promiseText(pr))}</div>` : ''; })()}${isLinked(t) ? '' : '<div class="meta link-wait">Not on the app yet</div>'}</div>
       ${o.noEnd ? '' : `<div class="end">${pill(a)}<span class="small muted num">${a.status === 'paid' ? (a.aheadUntil ? 'to ' + a.aheadUntil : '') : money(a.balance)}</span></div>`}
@@ -541,7 +608,7 @@
   }
   function paymentRow(p, o = {}) {
     const t = byId(state.tenants, p.tenantId);
-    return `<button class="row" data-action="receipt" data-id="${p.id}">
+    return `<button class="row" data-action="receipt" data-id="${esc(p.id)}">
       <span class="tile neutral">${icon(p.method === 'Cash' ? 'cash' : 'wallet')}</span>
       <div class="grow"><div class="title">${o.self ? esc(p.method) : esc(t ? t.name : 'Tenant')}</div><div class="meta">${fmtDay(parse(p.date))} · ${o.self ? esc(p.receipt || '') : esc(p.method)}${p.by === 'caretaker' && !o.self ? ' · by ' + esc(first(p.byName)) : ''}</div>${o.receiptNo && p.receipt ? `<div class="meta">Receipt ${esc(p.receipt)}</div>` : ''}</div>
       <div class="end"><span class="amount" style="font-weight:700">${money(p.amount)}</span>${o.receiptNo ? '<span class="small" style="color:var(--accent);font-weight:650">View receipt</span>' : ''}</div>
@@ -608,15 +675,15 @@
       ? (n ? ['Noted, thank you.', 'I have a question: '] : about === 'rent' ? ["I've already paid you. ", 'Can we talk about my rent? '] : ['Hello, '])
       : ['Thank you. Your message has been noted.', 'Thank you. We will confirm once the payment has been received.', 'Kindly contact the management office at your earliest convenience.'];
     const earlier = n ? threadOf(t.id).filter((m) => m.about === n.id) : threadOf(t.id).slice(-3);
-    openSheet(`${sheetHead(n ? `Reply to “${esc(n.title)}”` : `Message ${esc(to)}`)}
+    openSheet(`${sheetHead(n ? `Reply to “${n.title}”` : `Message ${to}`)}
       ${earlier.length ? `<div class="thread mb">${earlier.map((m) => bubble(m, tenantSide ? 'tenant' : 'landlord')).join('')}</div>` : ''}
       <form data-form="sendMessage" autocomplete="off">
-        <input type="hidden" name="tenant" value="${t.id}"><input type="hidden" name="about" value="${esc(about || '')}"><input type="hidden" name="promise" value="">
+        <input type="hidden" name="tenant" value="${esc(t.id)}"><input type="hidden" name="about" value="${esc(about || '')}"><input type="hidden" name="promise" value="">
         ${promiseBlock}
         <div class="chips wrap" style="margin-bottom:10px">${quick.map((q) => `<button type="button" class="chip" data-action="quickText" data-text="${esc(q)}">${esc(q.trim().replace(/:$/, ''))}</button>`).join('')}</div>
         <label class="field"><span class="label">Your message</span><textarea class="input" name="text" rows="3" maxlength="500" required placeholder="${tenantSide ? `Write to ${esc(to)}…` : `Write to ${esc(to)}…`}"></textarea></label>
         <button class="btn primary block lg" type="submit">${icon('send', 'sm')}Send to ${esc(to)}</button>
-        <button class="btn ghost block mt-s" type="button" data-action="messageWhatsApp" data-phone="${tenantSide ? state.landlord.phone : t.phone}">${icon('chat', 'sm')}Send by WhatsApp instead</button>
+        <button class="btn ghost block mt-s" type="button" data-action="messageWhatsApp" data-phone="${esc(tenantSide ? state.landlord.phone : t.phone)}">${icon('chat', 'sm')}Send by WhatsApp instead</button>
       </form>`);
   }
 
@@ -673,7 +740,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="ref-landlord"><div class="r-cap">Landlord who can confirm this</div><div class="r-strong">${esc(L0.business || L0.name)}</div><div>${esc(L0.name)} · <span class="num">${LH.prettyPhone(L0.phone)}</span></div></div>
         <p class="small faint" style="margin:12px 0 0">Made on ${fmtDate(T())} from the rent records ${esc(L0.name)} keeps in Landlord Hub. On time means paid in full by the due date, allowing ${LH.REF_GRACE_DAYS} days for mobile money to arrive.</p>
       </article>
-      <div class="btn-row mt"><button class="btn primary" data-action="shareReference" data-id="${t.id}">${icon('chat', 'sm')}Share on WhatsApp</button><button class="btn" data-action="copyReference" data-id="${t.id}">${icon('copy', 'sm')}Copy</button></div>
+      <div class="btn-row mt"><button class="btn primary" data-action="shareReference" data-id="${esc(t.id)}">${icon('chat', 'sm')}Share on WhatsApp</button><button class="btn" data-action="copyReference" data-id="${esc(t.id)}">${icon('copy', 'sm')}Copy</button></div>
       <p class="small muted mt">${tenantSide
         ? `Send it to a landlord you want to rent from. They can call ${esc(first(L0.name))} and quote <strong>${code}</strong> to check it's real.`
         : `Send it to ${esc(first(t.name))}, or to a landlord who asks about them. Anyone checking it can call you and quote <strong>${code}</strong>.`}</p>`;
@@ -691,17 +758,19 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const ms = monthStats(t.getFullYear(), t.getMonth());
     const outstanding = sum(accts, (s) => Math.max(0, s.a.balance));
     const overdue = accts.filter((s) => s.a.status === 'overdue' || (s.a.status === 'partial' && s.a.daysLate > 0)).sort((x, y) => y.a.daysLate - x.a.daysLate);
-    const overdueSum = sum(overdue, (s) => s.a.balance);
+    const overdueSum = sum(overdue, (s) => s.a.overdue);
     const pct = ms.expected ? Math.min(100, Math.round((ms.received / ms.expected) * 100)) : 0;
     const pending = state.payments.filter((p) => p.status === 'pending');
     const recent = state.payments.filter((p) => p.status === 'confirmed').sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 5);
     const monthName = LH.MONTHS_LONG[t.getMonth()];
     const openReq = state.requests.filter((r) => r.status !== 'done').length;
     const newReq = state.requests.filter((r) => r.status === 'open').length;
+    const toRemind = remindersDue();
     // "Today" line: the few things that need the landlord, in plain words, each one tap away.
     const todo = [
       pending.length && `<button class="todo-item" data-action="jump" data-to="sec-confirm">${pending.length} payment${pending.length === 1 ? '' : 's'} to confirm</button>`,
       overdue.length && `<button class="todo-item warn" data-action="jump" data-to="sec-attention">${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late</button>`,
+      toRemind.length && `<button class="todo-item" data-action="remindDue">${toRemind.length} reminder${toRemind.length === 1 ? '' : 's'} to send</button>`,
       newReq && `<a class="todo-item" href="#/requests">${newReq} new repair${newReq === 1 ? '' : 's'}</a>`,
       newFromTenants().length && `<a class="todo-item" href="#/messages">${newFromTenants().length} new message${newFromTenants().length === 1 ? '' : 's'}</a>`,
     ].filter(Boolean);
@@ -752,7 +821,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <section class="section jump-target" id="sec-attention">
             <div class="section-head"><h2>Needs attention</h2>${overdue.length > 1 ? `<button class="link-btn" data-action="remindAll">Remind all ${overdue.length}</button>` : ''}</div>
             <div class="list">
-              ${overdue.length ? overdue.map((s) => `<div class="row-wrap">${tenantRow(s.t, { noEnd: true, meta: `<span class="num" style="color:var(--text);font-weight:600">${money(s.a.balance)}</span> · <span style="color:var(--overdue)">${s.a.daysLate} days late</span>` })}<button class="btn sm" data-action="remind" data-id="${s.t.id}">Remind</button></div>`).join('')
+              ${overdue.length ? overdue.map((s) => `<div class="row-wrap">${tenantRow(s.t, { noEnd: true, meta: `<span class="num" style="color:var(--text);font-weight:600">${money(s.a.overdue)}</span> · <span style="color:var(--overdue)">${s.a.daysLate} day${s.a.daysLate === 1 ? '' : 's'} late</span>` })}<button class="btn sm" data-action="remind" data-id="${esc(s.t.id)}">Remind</button></div>`).join('')
                 : `<div class="empty">Everyone is up to date. Nice.</div>`}
             </div>
           </section>
@@ -825,7 +894,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <div class="grow"><div class="title">${esc(tt ? tt.name : 'A past tenant')} says they paid ${money(p.amount)}</div>
         <div class="meta">${esc(p.method)} · ${p.sentAt ? esc(whenText(p.sentAt)) : fmtDay(parse(p.date))} · ${p.by === 'link' ? 'from their pay link' : `Ref ${esc(p.ref || '—')}`}</div>
         ${p.note ? `<div class="small muted mt-s">“${esc(p.note)}”</div>` : ''}
-        <div class="btn-row mt-s" style="max-width:360px">${check ? `<button class="btn primary sm" data-action="payCheck" data-id="${p.id}">${icon('search', 'sm')}Check</button>` : ''}<button class="btn${check ? '' : ' primary'} sm" data-action="confirmPending" data-id="${p.id}">${icon('check', 'sm')}Confirm</button><button class="btn sm" data-action="rejectPending" data-id="${p.id}">Not received</button></div>
+        <div class="btn-row mt-s" style="max-width:360px">${check ? `<button class="btn primary sm" data-action="payCheck" data-id="${esc(p.id)}">${icon('search', 'sm')}Check</button>` : ''}<button class="btn${check ? '' : ' primary'} sm" data-action="confirmPending" data-id="${esc(p.id)}">${icon('check', 'sm')}Confirm</button><button class="btn sm" data-action="rejectPending" data-id="${esc(p.id)}">Not received</button></div>
       </div></div>`;
   }
 
@@ -854,22 +923,23 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const unread = thread.filter((m) => m.from === 'tenant' && !m.read);
     if (unread.length) { unread.forEach((m) => { m.read = true; }); save(); }
 
-    return `${head(t.name, { back: 'tenants', sub: esc(where(t)), action: `<button class="btn sm" data-action="editTenant" data-id="${t.id}">${icon('edit', 'sm')}Edit</button>` })}
+    return `${head(t.name, { back: 'tenants', sub: esc(where(t)), action: `<button class="btn sm" data-action="editTenant" data-id="${esc(t.id)}">${icon('edit', 'sm')}Edit</button>` })}
       <div class="cols"><div class="col">
       <div class="card pad">
         <div class="between"><div class="small muted" style="font-weight:550">${bigLabel}</div>${pill(a)}</div>
         <div style="font:680 32px/1.15 var(--font-display);letter-spacing:-.03em;margin:6px 0 4px" class="num">${big}</div>
         <div class="small muted">${statusLine(a)}</div>
         ${pr ? `<div class="promise-line${pr.past ? ' past' : ''}">${icon('clock', 'sm')}<span>${esc(first(t.name))} ${pr.past ? `said they'd pay by ${fmtDay(pr.date)}` : `will pay on ${LH.fmtLong(pr.date)}`}</span></div>` : ''}
+        ${a.balance > 0 ? `<div class="mt">${rentSum(a)}</div>` : ''}
         <div class="btn-row mt">
-          <button class="btn primary" data-action="recordPayment" data-id="${t.id}">${icon('plus', 'sm')}Add payment</button>
-          ${a.balance > 0 ? `<button class="btn" data-action="remind" data-id="${t.id}">${icon('bell', 'sm')}Remind</button>` : ''}
+          <button class="btn primary" data-action="recordPayment" data-id="${esc(t.id)}">${icon('plus', 'sm')}Add payment</button>
+          ${a.balance > 0 ? `<button class="btn" data-action="remind" data-id="${esc(t.id)}">${icon('bell', 'sm')}Remind</button>` : ''}
         </div>
-        ${canFindSms() && session.role === 'landlord' ? `<button class="btn block mt-s" data-action="checkRent" data-id="${t.id}">${icon('search', 'sm')}Check for their payment message</button>` : ''}
+        ${canFindSms() && session.role === 'landlord' ? `<button class="btn block mt-s" data-action="checkRent" data-id="${esc(t.id)}">${icon('search', 'sm')}Check for their payment message</button>` : ''}
       </div>
       ${waiting.length ? `<section class="section"><div class="section-head"><h2>Waiting for you to confirm</h2></div><div class="list">${waiting.map(pendingRow).join('')}</div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Ledger</h2><span class="small faint">Newest first</span></div>
-        <div class="list ledger">${shown.map((e) => `<${e.id ? `button data-action="receipt" data-id="${e.id}"` : 'div'} class="row${e.id ? '' : ' static'}">
+        <div class="list ledger">${shown.map((e) => `<${e.id ? `button data-action="receipt" data-id="${esc(e.id)}"` : 'div'} class="row${e.id ? '' : ' static'}">
             <div class="grow"><div class="title" style="font-weight:${e.kind === 'pay' ? 560 : 500}">${e.kind === 'pay' ? 'Payment received' : esc(e.label)}</div><div class="meta">${fmtDate(e.date)}${e.kind === 'pay' ? ' · ' + esc(e.label) : ''}</div></div>
             <div class="end"><span class="amount ${e.kind === 'pay' ? 'credit' : ''}" style="font-weight:600">${e.kind === 'pay' ? '+' + money(-e.amount) : money(e.amount)}</span><span class="bal num">${e.bal < 0 ? money(-e.bal) + ' credit' : 'Bal ' + money(e.bal)}</span></div>
           </${e.id ? 'button' : 'div'}>`).join('')}
@@ -877,17 +947,17 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         ${entries.length > 12 ? `<div class="small faint mt-s" style="padding:0 2px">Showing the latest 12 of ${entries.length} entries.</div>` : ''}
       </section>
       </div><div class="col">
-      <section class="section" id="messages"><div class="section-head"><h2>Messages</h2>${thread.length > 4 ? `<button class="link-btn" data-action="conversation" data-id="${t.id}">See all ${thread.length}</button>` : ''}</div>
+      <section class="section" id="messages"><div class="section-head"><h2>Messages</h2>${thread.length > 4 ? `<button class="link-btn" data-action="conversation" data-id="${esc(t.id)}">See all ${thread.length}</button>` : ''}</div>
         <div class="card pad">${threadNow || `<div class="small muted">No messages yet. ${esc(first(t.name))} can reply to your notices and reminders in the app, so you don't have to call.</div>`}
-          <button class="btn block mt" data-action="messageTenant" data-id="${t.id}">${icon('chat', 'sm')}Write to ${esc(first(t.name))}</button></div>
+          <button class="btn block mt" data-action="messageTenant" data-id="${esc(t.id)}">${icon('chat', 'sm')}Write to ${esc(first(t.name))}</button></div>
       </section>
       <section class="section"><div class="section-head"><h2>App account</h2></div>
         ${isLinked(t)
           ? `<div class="card pad link-card ok"><span class="at-icon">${icon('check')}</span><div class="grow"><strong>Linked to you</strong><div class="small muted">${t.linked ? `Joined on ${fmtDate(parse(t.linked.at))}. ` : ''}${esc(first(t.name))} sees their rent and receipts on their own phone.</div></div></div>`
           : `<div class="card pad link-card"><span class="at-icon">${icon('link')}</span><div class="grow"><strong>Not linked yet</strong><div class="small muted">${t.invite && t.invite.sentAt ? `Invite sent ${fmtDay(parse(t.invite.sentAt))}. Waiting for ${esc(first(t.name))} to open it.` : `Send ${esc(first(t.name))} a link so they can see their rent and pay in the app.`}</div>
-              <button class="btn primary sm mt-s" data-action="invite" data-id="${t.id}">${icon('send', 'sm')}${t.invite && t.invite.sentAt ? 'Send the link again' : 'Send invite link'}</button></div></div>`}
+              <button class="btn primary sm mt-s" data-action="invite" data-id="${esc(t.id)}">${icon('send', 'sm')}${t.invite && t.invite.sentAt ? 'Send the link again' : 'Send invite link'}</button></div></div>`}
       </section>
-      <section class="section"><div class="section-head"><h2>Details</h2><button class="link-btn" data-action="editTenant" data-id="${t.id}">Edit details</button></div>
+      <section class="section"><div class="section-head"><h2>Details</h2><button class="link-btn" data-action="editTenant" data-id="${esc(t.id)}">Edit details</button></div>
         <div class="card pad"><dl class="kv">
           <dt>Phone</dt><dd>${LH.prettyPhone(t.phone)} ${net ? `<span class="net ${net}" style="margin-left:6px">${net}</span>` : ''}</dd>
           ${(t.lines || []).length ? `<dt>Also pays from</dt><dd>${t.lines.map((p) => `${LH.prettyPhone(p)}${LH.network(p) ? ` <span class="net ${LH.network(p)}" style="margin-left:6px">${LH.network(p)}</span>` : ''}`).join('<br>')}</dd>` : ''}
@@ -898,13 +968,13 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <dt>Next due</dt><dd>${fmtDate(a.dueDate)}</dd>
           <dt>Deposit held</dt><dd>${money(t.deposit || 0)}</dd>
           <dt>Moved in</dt><dd>${fmtDate(parse(t.since))}</dd>
-          <dt>Reminder language</dt><dd>${LH.LANGS[t.lang || 'en']}</dd>
+          <dt>Reminders</dt><dd>${esc(LH.remindWords(LH.remindFor(reminderSettings(), t)))}${t.remind ? '' : ' <span class="faint">(usual days)</span>'}</dd>
         </dl>
         <div class="btn-row mt">
           <a class="btn sm" href="tel:+${LH.intl(t.phone)}">${icon('phone', 'sm')}Call</a>
           <a class="btn sm" href="${LH.waLink(t.phone, `Dear ${t.name},\n\n`)}" target="_blank" rel="noopener">${icon('chat', 'sm')}WhatsApp</a>
         </div>
-        <button class="btn block mt-s" data-action="editTenant" data-id="${t.id}">${icon('edit', 'sm')}Edit details</button></div>
+        <button class="btn block mt-s" data-action="editTenant" data-id="${esc(t.id)}">${icon('edit', 'sm')}Edit details</button></div>
       </section>
       <section class="section"><div class="section-head"><h2>Repairs</h2></div>
         <div class="list">${reqs.length ? reqs.map(requestRow).join('') : '<div class="empty">No repair requests.</div>'}</div>
@@ -915,14 +985,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
             <div class="meta">${tn.moveOut ? `${fmtDate(parse(tn.moveIn))} – ${fmtDate(parse(tn.moveOut))}` : `Since ${fmtDate(parse(tn.moveIn))}${tn.chargeFrom && tn.chargeFrom > iso(T()) ? ` · rent from ${fmtDate(parse(tn.chargeFrom))}` : ''}`}</div>
             <div class="meta">${money(tnPaid(tn))} paid during this tenancy</div></div>
           ${tn.moveOut ? '' : '<span class="pill paid">Now</span>'}</div>`).join('') || '<div class="empty">No tenancy yet.</div>'}</div>
-        <div class="btn-row mt-s">${t.ended
-          ? `<button class="btn primary" data-action="bringBack" data-id="${t.id}">${icon('plus', 'sm')}Bring ${esc(first(t.name))} back</button>`
-          : `<button class="btn" data-action="moveTenant" data-id="${t.id}">${icon('swap', 'sm')}Move to another room</button>`}</div>
+        ${t.ended ? `<div class="btn-row mt-s"><button class="btn primary" data-action="bringBack" data-id="${esc(t.id)}">${icon('plus', 'sm')}Bring ${esc(first(t.name))} back</button></div>` : ''}
       </section>
       <section class="section"><div class="list">
-        <a class="row" href="#/reference/${t.id}"><span class="tile neutral">${icon('shield')}</span><div class="grow"><div class="title">Rent reference</div><div class="meta">Their payment record, for a future landlord</div></div>${icon('chev', 'chev')}</a>
-        <button class="row" data-action="noticeTo" data-id="${t.id}"><span class="tile neutral">${icon('file')}</span><div class="grow"><div class="title">Send a letter</div><div class="meta">Late notice, rent change, notice to vacate</div></div>${icon('chev', 'chev')}</button>
-        ${t.ended ? '' : `<button class="row" data-action="endTenancy" data-id="${t.id}"><span class="tile neutral">${icon('door')}</span><div class="grow"><div class="title">End tenancy</div><div class="meta">Frees ${esc(u.label)} for a new tenant. Their history stays.</div></div>${icon('chev', 'chev')}</button>`}
+        <a class="row" href="#/reference/${esc(t.id)}"><span class="tile neutral">${icon('shield')}</span><div class="grow"><div class="title">Rent reference</div><div class="meta">Their payment record, for a future landlord</div></div>${icon('chev', 'chev')}</a>
+        <button class="row" data-action="noticeTo" data-id="${esc(t.id)}"><span class="tile neutral">${icon('file')}</span><div class="grow"><div class="title">Send a letter</div><div class="meta">Late notice, rent change, notice to vacate</div></div>${icon('chev', 'chev')}</button>
+        ${t.ended ? '' : `<button class="row" data-action="endTenancy" data-id="${esc(t.id)}"><span class="tile neutral">${icon('door')}</span><div class="grow"><div class="title">End tenancy</div><div class="meta">Frees ${esc(u.label)} for a new tenant. Their history stays.</div></div>${icon('chev', 'chev')}</button>`}
       </div></section>
       </div></div>`;
   };
@@ -943,10 +1011,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         const units = state.units.filter((u) => u.propertyId === p.id);
         const occ = units.filter((u) => tenantIn(u));
         const ten = occ.map(tenantIn);
-        const ms = monthStats(t.getFullYear(), t.getMonth(), ten);
-        const late = ten.filter((x) => acct(x).status === 'overdue').length;
+        const ms = monthStats(t.getFullYear(), t.getMonth(), p.id);
+        const late = ten.filter((x) => acct(x).overdue > 0).length;
         const pct = ms.expected ? Math.min(100, Math.round((ms.received / ms.expected) * 100)) : null;
-        return `<a class="card pad" href="#/property/${p.id}" style="display:block;color:inherit">
+        return `<a class="card pad" href="#/property/${esc(p.id)}" style="display:block;color:inherit">
           <div class="between"><div style="min-width:0"><div style="font-weight:650;font-size:16px">${esc(p.name)}</div><div class="small muted">${esc(p.area)} · ${p.kind === 'boarding' ? `Boarding house · ${new Set(units.map(houseOf)).size} house${new Set(units.map(houseOf)).size === 1 ? '' : 's'}` : p.kind === 'shops' ? `Shops · ${units.length} shop${units.length === 1 ? '' : 's'}` : p.kind === 'house' ? 'House' : 'Flats or houses'}</div></div>${icon('chev', 'chev')}</div>
           <div class="stats mt" style="grid-template-columns:repeat(3,1fr) !important;gap:8px">
             <div><div class="small muted">${p.kind === 'boarding' ? 'Beds taken' : 'Rented out'}</div><div style="font-weight:650" class="num">${occ.length} of ${units.length}</div></div>
@@ -971,32 +1039,32 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       const t = tenantIn(u), many = unitsIn(room).length > 1;
       const name = many ? spaceName(u, room) : 'Lives here';
       if (t) return tenantRow(t).replace(`<div class="meta">${esc(where(t))}</div>`, `<div class="meta">${esc(name)}</div>`);
-      return `<div class="row-wrap"><div class="row static"><span class="tile neutral">${icon('plus')}</span><div class="grow"><div class="title">${esc(many ? spaceName(u, room) : 'Empty')}</div><div class="meta">${many ? 'Empty · ' : ''}${money(rateNow(u).rent)}/${perLabel(u)}${rateNext(u)}</div></div></div><button class="btn primary sm" data-action="addTenant" data-unit="${u.id}">Add tenant</button></div>`;
+      return `<div class="row-wrap"><div class="row static"><span class="tile neutral">${icon('plus')}</span><div class="grow"><div class="title">${esc(many ? spaceName(u, room) : 'Empty')}</div><div class="meta">${many ? 'Empty · ' : ''}${money(rateNow(u).rent)}/${perLabel(u)}${rateNext(u)}</div></div></div><button class="btn primary sm" data-action="addTenant" data-unit="${esc(u.id)}">Add tenant</button></div>`;
     };
     const roomCard = (room) => {
       const us = unitsIn(room), taken = us.filter((u) => tenantIn(u)).length;
       const rents = [...new Set(us.map((u) => rateNow(u).rent))];
       const rentText = rents.length === 1 ? `${money(rents[0])}/${perLabel(us[0])}${us.length > 1 ? ' per space' : ''}` : 'Rents differ';
-      return `<section class="section room"><div class="section-head"><div><h2>${esc(room.name)}</h2><div class="small muted num">${rentText}${us.length > 1 ? ` · ${taken} of ${us.length} spaces taken` : ''}</div></div><button class="link-btn" data-action="editRoom" data-id="${room.id}">Edit</button></div>
+      return `<section class="section room"><div class="section-head"><div><h2>${esc(room.name)}</h2><div class="small muted num">${rentText}${us.length > 1 ? ` · ${taken} of ${us.length} spaces taken` : ''}</div></div><button class="link-btn" data-action="editRoom" data-id="${esc(room.id)}">Edit</button></div>
         <div class="list">${us.map((u) => spaceRow(u, room)).join('') || '<div class="empty">No spaces.</div>'}</div></section>`;
     };
     const spacesHere = rooms.flatMap(unitsIn);
     const free = spacesHere.filter((u) => !tenantIn(u)).length;
-    const body = rooms.length ? rooms.map(roomCard).join('') : `<div class="empty">${icon('building')}<div class="mt-s">No ${oneEach(p) ? placeWord(p, 2) : 'rooms'} yet.</div><button class="btn primary mt" data-action="addRooms" data-id="${p.id}">${icon('plus', 'sm')}Add ${oneEach(p) ? placeWord(p, 2) : 'rooms'}</button></div>`;
-    return `${head(p.name, { back: 'properties', sub: `${esc(p.area)} · ${rooms.length} ${oneEach(p) ? placeWord(p, rooms.length) : rooms.length === 1 ? 'room' : 'rooms'}${spacesHere.length !== rooms.length ? `, ${spacesHere.length} spaces` : ''} · ${free} free`, action: `<div class="head-actions"><button class="btn sm" data-action="editProperty" data-id="${p.id}">${icon('edit', 'sm')}Edit</button><button class="btn sm" data-action="addRooms" data-id="${p.id}">${icon('plus', 'sm')}${p.kind === 'shops' ? 'Shops' : oneEach(p) ? 'Flats' : 'Rooms'}</button></div>` })}
+    const body = rooms.length ? rooms.map(roomCard).join('') : `<div class="empty">${icon('building')}<div class="mt-s">No ${oneEach(p) ? placeWord(p, 2) : 'rooms'} yet.</div><button class="btn primary mt" data-action="addRooms" data-id="${esc(p.id)}">${icon('plus', 'sm')}Add ${oneEach(p) ? placeWord(p, 2) : 'rooms'}</button></div>`;
+    return `${head(p.name, { back: 'properties', sub: `${esc(p.area)} · ${rooms.length} ${oneEach(p) ? placeWord(p, rooms.length) : rooms.length === 1 ? 'room' : 'rooms'}${spacesHere.length !== rooms.length ? `, ${spacesHere.length} spaces` : ''} · ${free} free`, action: `<div class="head-actions"><button class="btn sm" data-action="editProperty" data-id="${esc(p.id)}">${icon('edit', 'sm')}Edit</button><button class="btn sm" data-action="addRooms" data-id="${esc(p.id)}">${icon('plus', 'sm')}${p.kind === 'shops' ? 'Shops' : oneEach(p) ? 'Flats' : 'Rooms'}</button></div>` })}
       ${body}
       <section class="section"><div class="section-head"><h2>Caretaker</h2><a href="#/caretakers">Manage</a></div>
         <div class="list">${care.length ? care.map((c) => `<div class="row static"><span class="avatar">${initials(c.name)}</span><div class="grow"><div class="title">${esc(c.name)}</div><div class="meta">${LH.prettyPhone(c.phone)} · records cash payments</div></div></div>`).join('') : '<div class="empty">No caretaker for this property.</div>'}</div>
       </section>
       <section class="section"><div class="list">
-        <button class="row" data-action="deleteProperty" data-id="${p.id}"><span class="tile neutral" style="color:var(--overdue)">${icon('x')}</span><div class="grow"><div class="title" style="color:var(--overdue)">Delete this property</div><div class="meta">Removes it from your list. You can undo straight after.</div></div></button>
+        <button class="row" data-action="deleteProperty" data-id="${esc(p.id)}"><span class="tile neutral" style="color:var(--overdue)">${icon('x')}</span><div class="grow"><div class="title" style="color:var(--overdue)">Delete this property</div><div class="meta">Removes it from your list. You can undo straight after.</div></div></button>
       </div></section>`;
   };
 
   L.notices = function () {
     const list = [...state.notices].sort((a, b) => (a.date < b.date ? 1 : -1));
-    return `${head('Notices', { sub: 'Sent in the app, by WhatsApp and by SMS', action: `<button class="btn primary sm" data-action="newNotice">${icon('plus', 'sm')}New</button>` })}
-      <div class="list">${list.map((n) => `<button class="row" data-action="viewNotice" data-id="${n.id}" style="align-items:flex-start">
+    return `${head('Notices', { sub: 'In the app, by WhatsApp and by SMS', action: `<button class="btn primary sm" data-action="newNotice">${icon('plus', 'sm')}New</button>` })}
+      <div class="list">${list.map((n) => `<button class="row" data-action="viewNotice" data-id="${esc(n.id)}" style="align-items:flex-start">
         <span class="tile">${icon('notice')}</span>
         <div class="grow"><div class="title">${esc(n.title)}</div><div class="notice-body">${esc(n.body)}</div><div class="meta mt-s">${fmtDay(parse(n.date))} · ${esc(audienceName(n.audience))} · ${n.channels.map(channelName).join(', ')}</div></div>
       </button>`).join('') || '<div class="empty">No notices yet.</div>'}</div>`;
@@ -1028,12 +1096,11 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <div class="list">${list.map(requestRow).join('') || '<div class="empty">No requests.</div>'}</div>`;
   };
   function requestRow(r) {
-    const t = byId(state.tenants, r.tenantId);
-    const st = { open: ['New', 'overdue'], progress: ['In progress', 'partial'], done: ['Done', 'paid'] }[r.status];
+    const st = { open: ['New', 'overdue'], progress: ['In progress', 'partial'], done: ['Done', 'paid'] }[r.status] || ['New', 'overdue'];
     const canEdit = session.role !== 'tenant';
-    return `<${canEdit ? `button data-action="requestStatus" data-id="${r.id}"` : 'div'} class="row${canEdit ? '' : ' static'}" style="align-items:flex-start">
+    return `<${canEdit ? `button data-action="requestStatus" data-id="${esc(r.id)}"` : 'div'} class="row${canEdit ? '' : ' static'}" style="align-items:flex-start">
       <span class="tile neutral">${icon('tool')}</span>
-      <div class="grow"><div class="title" style="white-space:normal">${esc(r.text)}</div><div class="meta">${esc(r.category)} · ${session.role === 'tenant' ? '' : esc(t.name) + ' · '}${fmtDay(parse(r.date))}</div></div>
+      <div class="grow"><div class="title" style="white-space:normal">${esc(r.text)}</div><div class="meta">${esc(r.category)} · ${session.role === 'tenant' ? '' : esc(tenantName(r.tenantId)) + ' · '}${fmtDay(parse(r.date))}</div></div>
       <div class="end"><span class="pill ${st[1]}">${st[0]}</span></div>
     </${canEdit ? 'button' : 'div'}>`;
   }
@@ -1048,7 +1115,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return `${head('Messages', { back: 'more', sub: 'Replies from your tenants' })}
       <div class="list">${rows.map(({ t, last, unread }) => {
         const pr = promiseOf(t);
-        return `<a class="row" href="#/tenant/${t.id}">
+        return `<a class="row" href="#/tenant/${esc(t.id)}">
           <span class="avatar">${initials(t.name)}</span>
           <div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${last.from === 'landlord' ? 'You: ' : ''}${esc(snippet(last.text, 80))}</div>${pr ? `<div class="meta promise${pr.past ? ' past' : ''}">${esc(promiseText(pr))}</div>` : ''}</div>
           <div class="end"><span class="small muted">${fmtDay(parse(last.date))}</span>${unread ? `<span class="pill accent">${unread} new</span>` : ''}</div>
@@ -1080,8 +1147,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   function demoControls() {
     // Real records online: no demo switching or resetting, which would overwrite them.
-    if (session && session.uid && (session.member || cloudPref().uid === session.uid)) {
-      return `<section class="section"><div class="list"><button class="row" data-action="logout"><span class="tile neutral">${icon('logout')}</span><div class="grow"><div class="title">Log out</div><div class="meta">Your records stay online. Sign in again with your number to see them.</div></div></button></div></section>`;
+    if (session && session.uid) {
+      const online = session.member || cloudPref().uid === session.uid;
+      return `<section class="section"><div class="list"><button class="row" data-action="logout"><span class="tile neutral">${icon('logout')}</span><div class="grow"><div class="title">Log out</div><div class="meta">Your records stay ${online ? 'online' : 'on this phone'}. Sign in again with your number to see them.</div></div></button></div></section>`;
     }
     return `<section class="section"><div class="section-head"><h2>Demo</h2></div><div class="list">
       <button class="row" data-action="switchRole"><span class="tile neutral">${icon('swap')}</span><div class="grow"><div class="title">View as landlord, tenant or caretaker</div><div class="meta">See what each person sees</div></div>${icon('chev', 'chev')}</button>
@@ -1098,7 +1166,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const y = years.includes(Number(yy)) ? Number(yy) : now;
     const lastM = y === now ? t.getMonth() : 11;
     const months = [];
-    for (let m = 0; m <= lastM; m++) months.push({ m, label: LH.MONTHS[m], ...monthStats(y, m, state.tenants) });
+    for (let m = 0; m <= lastM; m++) months.push({ m, label: LH.MONTHS[m], ...monthStats(y, m) });
     const tot = { expected: sum(months, (x) => x.expected), received: sum(months, (x) => x.received), deductions: sum(months, (x) => x.deductions) };
     const kept = tot.received - tot.deductions;
     const rate = tot.expected ? Math.round((tot.received / tot.expected) * 100) : 0;
@@ -1123,7 +1191,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <section class="section"><div class="section-head"><h2>Deductions in ${y}</h2><button class="link-btn" data-action="addDeduction">Add</button></div>
           <div class="list">${ded.map((d) => `<div class="row static"><span class="tile neutral">${icon(d.reason === 'Repairs' ? 'tool' : d.reason === 'Caretaker pay' ? 'key' : d.reason === 'Mobile money fees' ? 'wallet' : 'receipt')}</span>
             <div class="grow"><div class="title">${esc(d.reason)}</div><div class="meta">${esc(d.note ? d.note + ' · ' : '')}${esc(propName(d.propertyId))} · ${fmtDay(parse(d.date))}</div></div>
-            <div class="end"><span class="num" style="font-weight:600">−${money(d.amount)}</span><button class="link-btn small" data-action="removeDeduction" data-id="${d.id}" aria-label="Remove this deduction">Remove</button></div></div>`).join('') || '<div class="empty">No deductions this year.</div>'}</div>
+            <div class="end"><span class="num" style="font-weight:600">−${money(d.amount)}</span><button class="link-btn small" data-action="removeDeduction" data-id="${esc(d.id)}" aria-label="Remove this deduction">Remove</button></div></div>`).join('') || '<div class="empty">No deductions this year.</div>'}</div>
         </section>
       </div></div>`;
   };
@@ -1135,7 +1203,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <form data-form="deduction" autocomplete="off">
         <label class="field"><span class="label">Amount</span><div class="input-group"><span class="prefix">K</span><input class="input" name="amount" type="number" inputmode="decimal" min="1" step="0.01" required autofocus></div></label>
         <label class="field"><span class="label">What for</span><select class="input" name="reason">${LH.DEDUCTION_REASONS.map((r) => `<option>${r}</option>`).join('')}</select></label>
-        <label class="field"><span class="label">Property</span><select class="input" name="property"><option value="">All properties</option>${liveProps().map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="field"><span class="label">Property</span><select class="input" name="property"><option value="">All properties</option>${liveProps().map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
         <label class="field"><span class="label">Date</span><input class="input" name="date" type="date" value="${iso(t)}" max="${iso(t)}" required></label>
         <label class="field"><span class="label">Note <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="note" placeholder="e.g. Plumber for Flat 4"></label>
         <button class="btn primary block lg" type="submit">Save deduction</button>
@@ -1145,19 +1213,19 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   L.reports = function () {
     const t = T(), y = t.getFullYear();
     const months = [];
-    for (let m = 0; m <= t.getMonth(); m++) months.push({ label: LH.MONTHS[m], ...monthStats(y, m, state.tenants) });
+    for (let m = 0; m <= t.getMonth(); m++) months.push({ label: LH.MONTHS[m], ...monthStats(y, m) });
     const total = sum(months, (x) => x.received), expected = sum(months, (x) => x.expected);
     const byProp = state.properties.map((p) => {
-      const ids = new Set(state.tenants.filter((x) => unitOf(x).propertyId === p.id).map((x) => x.id));
-      const got = sum(state.payments.filter((x) => x.status === 'confirmed' && ids.has(x.tenantId) && x.date.startsWith(String(y))), (x) => x.amount);
+      const got = sum(state.payments.filter((x) => x.status === 'confirmed' && placeOfPayment(x).propertyId === p.id && x.date.startsWith(String(y))), (x) => x.amount);
       return { p, got };
-    });
+    }).filter((x) => !x.p.deleted || x.got);
+    const spaces = state.units.filter((u) => liveProps().some((p) => p.id === u.propertyId)), rented = spaces.filter((u) => tenantIn(u)).length;
     const tax = total * 0.04;
     return `${head('Reports', { back: 'more', sub: `January to ${LH.MONTHS_LONG[t.getMonth()]} ${y}`, action: `<button class="btn sm" data-action="exportCsv">${icon('download', 'sm')}CSV</button>` })}
       <div class="stats">
         <div class="card stat"><div class="label">Rent received</div><div class="value">${money(total)}</div><div class="hint">${y} so far</div></div>
         <div class="card stat"><div class="label">Collection rate</div><div class="value">${expected ? Math.round((total / expected) * 100) : 0}%</div><div class="hint">of ${money(expected)} billed</div></div>
-        <div class="card stat"><div class="label">Occupancy</div><div class="value">${Math.round((state.units.filter((u) => tenantIn(u)).length / state.units.length) * 100)}%</div><div class="hint">${state.units.filter((u) => !tenantIn(u)).length} empty</div></div>
+        <div class="card stat"><div class="label">Occupancy</div><div class="value">${spaces.length ? Math.round((rented / spaces.length) * 100) + '%' : '—'}</div><div class="hint">${spaces.length - rented} empty</div></div>
         <div class="card stat"><div class="label">Deposits held</div><div class="value">${money(sum(activeTenants(), (x) => x.deposit || 0))}</div><div class="hint">Refundable</div></div>
       </div>
       <div class="cols"><div class="col">
@@ -1182,7 +1250,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <section class="section"><div class="section-head"><h2>Weekly WhatsApp summary</h2></div>
         <div class="card pad"><div class="prose small" style="background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:12px">${esc(weeklySummary())}</div>
         <a class="btn block mt" href="${LH.waLink('', weeklySummary())}" target="_blank" rel="noopener">${icon('chat', 'sm')}Share on WhatsApp</a>
-        <div class="small faint mt-s">Sent every Monday morning — handy if you manage your property from abroad.</div></div>
+        <div class="small faint mt-s">Share it with a partner or family member who helps with the property.</div></div>
       </section>
       </div></div>`;
   };
@@ -1190,18 +1258,18 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const t = T(), wk = LH.addDays(t, -6);
     const week = sum(state.payments.filter((p) => p.status === 'confirmed' && parse(p.date) >= wk && parse(p.date) <= t), (p) => p.amount);
     const ms = monthStats(t.getFullYear(), t.getMonth());
-    const late = activeTenants().map(acct).filter((a) => a.status === 'overdue');
+    const late = activeTenants().map(acct).filter((a) => a.overdue > 0);
     const pend = state.payments.filter((p) => p.status === 'pending').length;
     return `Landlord Hub · week of ${fmtDay(wk)}–${fmtDay(t)}\n` +
       `Received this week: ${money(week)}\n` +
       `${LH.MONTHS_LONG[t.getMonth()]} so far: ${money(ms.received)} of ${money(ms.expected)}\n` +
-      `Overdue: ${late.length} tenant${late.length === 1 ? '' : 's'}, ${money(sum(late, (a) => a.balance))}\n` +
+      `Overdue: ${late.length} tenant${late.length === 1 ? '' : 's'}, ${money(sum(late, (a) => a.overdue))}\n` +
       (pend ? `Waiting for your confirmation: ${pend}` : 'Nothing waiting for confirmation');
   }
 
+  const remindSwitches = (on, action) => LH.REMIND_DAYS.map((d) => `<label class="switch"><div class="grow"><div style="font-weight:560">${d.name}${d.days < 0 ? ' rent is due' : ''}</div><div class="small muted">${d.key === 'weekly' ? 'Until the rent is paid' : 'Only while rent is unpaid'}</div></div><input type="checkbox" data-action="${action}" data-k="${d.key}" ${on[d.key] ? 'checked' : ''}></label>`).join('');
   L.reminders = function () {
-    const r = reminderSettings();
-    const sw = (k, title, meta) => `<label class="switch"><div class="grow"><div style="font-weight:560">${title}</div><div class="small muted">${meta}</div></div><input type="checkbox" data-action="toggleReminder" data-k="${k}" ${r[k] ? 'checked' : ''}></label>`;
+    const r = reminderSettings(), own = activeTenants().filter((t) => t.remind);
     const sample = activeTenants().find((t) => acct(t).status === 'overdue') || activeTenants()[0];
     const native = !!(window.LHNative && window.LHNative.notify), on = rentNotesOn();
     const status = !native
@@ -1209,19 +1277,19 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       : on
         ? `<div class="card pad link-card ok"><span class="at-icon">${icon('check')}</span><div class="grow"><strong>On: this phone reminds you</strong><div class="small muted">At 9:00 on the days below, for tenants who haven't paid. Tap the reminder to check the message and send it.</div><button class="btn sm mt-s" data-action="rentNotesOff">Turn off on this phone</button></div></div>`
         : `<div class="card pad link-card"><span class="at-icon">${icon('bell')}</span><div class="grow"><strong>Get reminded when rent is due</strong><div class="small muted">Your phone tells you at 9:00 on the days below which tenants haven't paid. Tap it, check the message, and send it to them.</div><button class="btn primary sm mt-s" data-action="rentNotesOn">Turn on</button></div></div>`;
-    return `${head('Rent reminders', { back: 'more', sub: 'You get reminded. You choose what tenants receive.' })}
+    return `${head('Rent reminders', { back: 'more', sub: esc(LH.remindWords(r)) })}
       ${status}
-      <section class="section"><div class="section-head"><h2>Remind me</h2></div>
+      <section class="section"><div class="section-head"><h2>When to remind</h2></div>
       <div class="list">
-        ${sw('before3', '3 days before the due date', 'For tenants who haven\'t paid yet')}
-        ${sw('dueDay', 'On the due day', 'For tenants who haven\'t paid yet')}
-        ${sw('late3', '3 days late', 'For tenants who still owe')}
-        ${sw('weekly', 'Every week after that', 'Until the rent is paid')}
-      </div></section>
-      <div class="small muted mt">Nothing is sent to a tenant by itself. Each reminder opens a ready-written message in the tenant's own language (English, Bemba or Nyanja). You read it and tap WhatsApp or SMS to send it.</div>
+        ${remindSwitches(r, 'toggleReminder')}
+      </div>
+      <div class="small muted mt-s">These are the usual days for every tenant. To give one tenant different days, open the tenant and tap Edit.</div></section>
+      ${own.length ? `<section class="section"><div class="section-head"><h2>Tenants with their own days</h2></div><div class="list">${own.map((t) => `<button class="row" data-action="editTenant" data-id="${esc(t.id)}"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${esc(LH.remindWords(LH.remindClean(t.remind)))}</div></div>${icon('chev', 'chev')}</button>`).join('')}</div></section>` : ''}
+      <section class="section"><div class="section-head"><h2>What your tenants get</h2></div><div class="card pad small prose"><strong>With the Android app:</strong> their own phone reminds them by itself on these days. They can change the days on their phone.
+
+<strong>Without the app:</strong> you get the reminder with the message already written. You tap WhatsApp or SMS to send it.</div></section>
       ${sample ? `<section class="section"><div class="section-head"><h2>Preview</h2></div>
-        <div class="card pad">${['en', 'bem', 'nya'].map((l) => `<div class="small muted" style="font-weight:600;margin-bottom:4px">${LH.LANGS[l]}</div><div class="prose small" style="margin-bottom:14px">${esc(reminderFor(sample, l))}</div>`).join('')}
-        <div class="small faint">Bemba and Nyanja wording is a first draft — have a native speaker review it before launch.</div></div>
+        <div class="card pad"><div class="prose small">${esc(reminderFor(sample))}</div></div>
       </section>` : ''}`;
   };
   /* ---------- Step-by-step helper ----------
@@ -1232,7 +1300,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const freeSpaces = (pid) => state.units.filter((u) => u.propertyId === pid && !tenantIn(u)).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   const propsWithSpace = () => liveProps().filter((p) => freeSpaces(p.id).length);
   const owingTenants = () => activeTenants().filter((t) => acct(t).balance > 0).sort((a, b) => acct(b).balance - acct(a).balance);
-  const lateTenants = () => activeTenants().filter((t) => { const a = acct(t); return a.balance > 0 && a.daysLate > 0; });
+  const lateTenants = () => activeTenants().filter((t) => { const a = acct(t); return a.overdue > 0; });
   const daysAgo = (n) => iso(LH.addDays(T(), -n));
   const amountOf = (v) => { const n = Number(String(v).replace(/[k,\s]/gi, '')); return Math.round(n * 100) / 100; };
 
@@ -1269,20 +1337,18 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         { key: 'dueDay', type: 'choice', ask: (a) => (byUnit(a.space).period === 'term' ? `On which date does ${a.first} pay, when a term starts?` : `On which date of the month does ${a.first} pay?`), allowText: 'Another date (1 to 31)',
           choices: () => [1, 5, 10, 15, 25, 30].map((d) => ({ value: d, label: ordinal(d) })),
           check: (v) => { const n = Math.round(Number(String(v).replace(/\D/g, ''))); return n >= 1 && n <= 31 ? null : 'Type a date from 1 to 31. Example: 30'; }, fix: (v) => Math.round(Number(String(v).replace(/\D/g, ''))), show: (v) => `The ${ordinal(v)}` },
-        { key: 'since', type: 'date', ask: (a) => `When does ${a.first} move in?`,
+        { key: 'since', type: 'date', ask: (a) => `Last question. When does ${a.first} move in?`,
           choices: () => { const t = T(), next1 = iso(new Date(t.getFullYear(), t.getMonth() + 1, 1)); return [{ value: iso(t), label: 'Today' }, { value: next1, label: `1 ${LH.fmtFormal(parse(next1)).split(' ').slice(1).join(' ')}` }]; },
           check: (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'Choose a date.'), show: (v) => LH.fmtFormal(parse(v)) },
-        { key: 'lang', type: 'choice', ask: (a) => `Last question. Which language should reminders to ${a.first} be in?`,
-          choices: () => Object.entries(LH.LANGS).map(([k, v]) => ({ value: k, label: v })), show: (v) => LH.LANGS[v] },
       ],
       summary: (a) => { const u = byUnit(a.space), rent = a.rentOk === 'no' ? a.rent : rateNow(u).rent; return [
         ['Name', `${a.first} ${a.last}`, 'first'], ['Phone line', LH.prettyPhone(a.phone), 'phone'], ['Name on the line', a.momoName, 'momoName'], ['Lives in', `${u.label}, ${byId(state.properties, a.property).name}`, 'space'],
         ['Rent', `${money(rent)} a ${perLabel(u)}`, 'rentOk'], ['Pays on', u.period === 'term' ? `The ${ordinal(a.dueDay)}, when a term starts` : `The ${ordinal(a.dueDay)} of every month`, 'dueDay'], ['Moves in', LH.fmtFormal(parse(a.since)), 'since'],
-        ['Reminders in', LH.LANGS[a.lang], 'lang']]; },
+        ['Reminded', LH.remindWords(reminderSettings()), null]]; },
       save(a) {
         const u = byUnit(a.space);
         if (!u || tenantIn(u)) throw new Error(`${u ? u.label : 'That place'} was just taken. Choose another one.`);
-        const t = { id: LH.uid('t'), name: `${a.first} ${a.last}`, phone: a.phone, lines: [], momoName: a.momoName, lang: a.lang };
+        const t = { id: LH.uid('t'), name: `${a.first} ${a.last}`, phone: a.phone, lines: [], momoName: a.momoName };
         state.tenants.push(t);
         LH.startTenancy(state, t, u.id, a.since, { dueDay: a.dueDay, every: Math.max(1, Number(u.every) || 1), deposit: 0 });
         // The rent the landlord gave counts from the start of the tenant's first rent period (every period
@@ -1429,10 +1495,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     remind: {
       title: 'Send reminders',
       start: () => (owingTenants().length ? null : { text: 'Good news: nobody owes rent right now, so there is nobody to remind.', after: [{ label: 'Back to Home', main: true, run: () => go('home') }] }),
-      intro: "Let's send rent reminders. Each tenant gets a polite message in their own language with their own amount.",
+      intro: "Let's send rent reminders. Each tenant gets a polite message with their own amount.",
       steps: [
         { key: 'who', type: 'choice', ask: () => 'Who do you want to remind?',
-          choices: () => { const late = lateTenants(), owe = owingTenants(), out = []; if (late.length) out.push({ value: 'late', label: `Everyone who is late (${late.length})`, sub: money(sum(late, (t) => acct(t).balance)) }); if (owe.length !== late.length) out.push({ value: 'owing', label: `Everyone who owes (${owe.length})`, sub: money(sum(owe, (t) => acct(t).balance)) }); out.push({ value: 'one', label: 'Choose one tenant' }); return out; },
+          choices: () => { const late = lateTenants(), owe = owingTenants(), out = []; if (late.length) out.push({ value: 'late', label: `Everyone who is late (${late.length})`, sub: money(sum(late, (t) => acct(t).overdue)) }); if (owe.length !== late.length) out.push({ value: 'owing', label: `Everyone who owes (${owe.length})`, sub: money(sum(owe, (t) => acct(t).balance)) }); out.push({ value: 'one', label: 'Choose one tenant' }); return out; },
           show: (v) => ({ late: 'Everyone who is late', owing: 'Everyone who owes', one: 'One tenant' }[v]), clears: ['tenant'] },
         { key: 'tenant', type: 'choice', when: (a) => a.who === 'one', ask: () => 'Which tenant? Tap their name, or type it.', allowText: 'Type a name',
           choices: () => owingTenants().slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: `owes ${money(acct(t).balance)}` })),
@@ -1653,30 +1719,63 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const RENT_NOTES = 'landlordhub.rentnotify', RENT_NOTE_IDS = 'landlordhub.rentnotifyids';
   const rentNotesOn = () => !!(window.LHNative && window.LHNative.notify) && session && session.role === 'landlord' && !session.member && lsGet(RENT_NOTES) === '1';
   // The schedule (shared by the landlord's devices). Older records had "5 days before"; the weekly one starts off.
-  function reminderSettings() {
-    const r = state.reminders || (state.reminders = {});
-    if (!r.v2) {
-      r.before3 = r.before3 !== undefined ? r.before3 : r.before5 !== false;
-      r.dueDay = r.dueDay !== false; r.late3 = r.late3 !== false; r.weekly = false; r.v2 = true;
-      delete r.before5;
-    }
-    return r;
+  const reminderSettings = () => LH.remindUpgrade(state.reminders || (state.reminders = {}));
+  // The days a tenant chose for their own phone; until they choose, the days their landlord set.
+  const MY_REMIND = 'landlordhub.myremind.';
+  function myRemind() {
+    let own = null; try { own = JSON.parse(lsGet(MY_REMIND + session.id)); } catch (e) {}
+    return own ? LH.remindClean(own) : LH.remindFor(session.member ? state.landlord.remindDays || null : reminderSettings(), myTenant());
+  }
+  // How many days ahead a tenant's bell starts to show the next rent.
+  const remindAhead = () => { const on = myRemind(); return Math.max(0, ...LH.REMIND_DAYS.filter((x) => x.days < 0 && on[x.key]).map((x) => -x.days)); };
+  // The days as tick boxes (add / edit a tenant).
+  const remindBoxes = (on) => `<div class="seg remind-days">${LH.REMIND_DAYS.map((d) => `<label><input type="checkbox" name="remindDay" value="${d.key}" ${on[d.key] ? 'checked' : ''}><span>${d.name}</span></label>`).join('')}</div>`;
+  function readRemind(f) {
+    if (f.get('remindMode') !== 'own') return null;
+    const picked = f.getAll('remindDay'), on = {};
+    LH.REMIND_DAYS.forEach((d) => { on[d.key] = picked.includes(d.key); });
+    return on;
+  }
+  const setRemind = (t, f) => { const own = readRemind(f); if (own) t.remind = own; else delete t.remind; };
+  // Tenants whose reminder day has come and who haven't been sent one since.
+  function remindersDue() {
+    const seen = new Set(), out = [];
+    owingForReminders().sort((a, b) => a.due - b.due).forEach((x) => {
+      if (seen.has(x.id)) return; seen.add(x.id);
+      const since = LH.remindSince(x.on, x.due, T());
+      if (since && !((state.remindedAt || {})[x.id] >= iso(since))) out.push(x.id);
+    });
+    return out;
   }
   // Every rent period still unpaid, now or in the next two months, with what's left to pay on it.
   // Payments (and any credit) count against the oldest period first, exactly as on the tenant's page,
   // so a tenant who is behind is still reminded about their next rent too.
-  function owingForReminders() {
+  function owingForReminders(only) {
     const today = T(), ahead = LH.addDays(today, 62), from = LH.addDays(today, -70);
     const out = [];
-    activeTenants().forEach((t) => {
+    (only ? [only] : activeTenants()).forEach((t) => {
+      const on = LH.remindFor(only ? null : reminderSettings(), t);
       const a = LH.account(state, t, ahead), u = unitOf(t), pr = u && propOf(u);
       const place = `${u ? u.label : 'their home'}${pr ? ', ' + pr.name : ''}`;
       (a.periods || []).forEach((p) => {
         const left = Math.round((p.amount - (p.paidAmt || 0)) * 100) / 100;
-        if (p.state !== 'paid' && left > 0.009 && p.due >= from) out.push({ id: t.id, name: t.name, place, amount: left, due: p.due });
+        if (p.state !== 'paid' && left > 0.009 && p.due >= from) out.push({ id: t.id, name: t.name, place, amount: left, due: p.due, on });
       });
     });
     return out;
+  }
+  /* The tenant's own phone reminds them by itself, 5 and 3 days before rent is due (or on the days they choose).
+     On as soon as the phone allows notifications, unless they turned it off. */
+  const TEN_NOTES = 'landlordhub.tenantnotify';
+  let noteAllowed = false;
+  const tenantNotesOn = () => !!(window.LHNative && window.LHNative.notify) && session && session.role === 'tenant' && noteAllowed && lsGet(TEN_NOTES) !== '0';
+  function tenantNotesCard(onHome) {
+    const native = !!(window.LHNative && window.LHNative.notify), on = tenantNotesOn(), days = LH.remindWords(myRemind());
+    if (onHome && (!native || on || lsGet(TEN_NOTES) === '0')) return '';
+    if (!native) return `<div class="card pad link-card"><span class="at-icon">${icon('bell')}</span><div class="grow"><strong>Reminders under the bell</strong><div class="small muted">Your next rent shows under the bell on these days. In the Android app, your phone also reminds you by itself, even when the app is closed.</div></div></div>`;
+    return `<div class="card pad link-card ${on ? 'ok' : ''}"><span class="at-icon">${icon(on ? 'check' : 'bell')}</span><div class="grow"><strong>${on ? 'On: this phone reminds you about rent' : 'Let this phone remind you about rent'}</strong>
+      <div class="small muted">${esc(days)}, at 9:00. Once you've paid, it stops until the next rent.</div>
+      ${on ? '<button class="btn sm mt-s" data-action="tenantNotesOff">Turn off</button>' : '<button class="btn primary sm mt-s" data-action="tenantNotesOn">Turn on</button>'}</div></div>`;
   }
   let rentNotesTimer = null;
   function scheduleRentNotes(soon) {
@@ -1687,8 +1786,15 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       let old = []; try { old = JSON.parse(lsGet(RENT_NOTE_IDS) || '[]'); } catch (e) {}
       try {
         await N.cancel(old); lsSet(RENT_NOTE_IDS, '[]');
-        if (!rentNotesOn()) return;
-        const plan = LH.planRentReminders(owingForReminders(), reminderSettings(), new Date(), money, 60).slice(0, 60);
+        let plan = [];
+        if (rentNotesOn()) plan = LH.planRentReminders(owingForReminders(), reminderSettings(), new Date(), money, 60);
+        else if (session && session.role === 'tenant' && me()) {
+          const was = tenantNotesOn(); noteAllowed = (await N.status().catch(() => 'denied')) === 'granted';
+          if (was !== tenantNotesOn()) setTimeout(render, 0);
+          if (tenantNotesOn() && !myTenant().ended) plan = LH.planRentReminders(owingForReminders(myTenant()).map((x) => ({ ...x, on: null })), myRemind(), new Date(), money, 60, true);
+        }
+        plan = plan.slice(0, 60);
+        if (!plan.length) return;
         await N.schedule(plan.map((x) => ({ id: x.id, at: x.at, title: x.title, body: x.body, extra: { remind: x.ids, kind: x.kind } })));
         lsSet(RENT_NOTE_IDS, JSON.stringify(plan.map((x) => x.id)));
       } catch (e) { console.warn('Landlord Hub reminders:', e); }
@@ -1696,6 +1802,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   }
   // Tapped: open the ready-written reminders for those who still owe.
   function openRentNote(extra) {
+    if (session && session.role === 'tenant') { location.hash = '#/home'; return; }
     if (!session || session.role !== 'landlord' || !extra || !Array.isArray(extra.remind)) return;
     const owing = new Set(owingForReminders().map((x) => x.id)); // includes rent that isn't due yet
     const ids = extra.remind.filter((id) => owing.has(id));
@@ -1715,10 +1822,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   }
   if (window.LHNative && window.LHNative.notify) window.LHNative.notify.onTap((extra) => openRentNote(extra));
 
-  function reminderFor(t, lang) {
+  function reminderFor(t) {
     const a = acct(t), u = a.unit;
-    return LH.reminderText(lang || t.lang || 'en', {
-      name: t.name, amount: money(Math.max(a.balance, a.per)), unit: u.label,
+    return LH.reminderText({
+      name: t.name, amount: money(a.nextAmount || a.per), unit: u.label,
       due: a.dueDate, late: a.daysLate > 0, signoff: signoffFor(t), phone: LH.prettyPhone(payTo(state.landlord)),
       link: payLinkFor(t),
     });
@@ -1726,10 +1833,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   L.caretakers = function () {
     return `${head('Caretakers', { back: 'more', action: `<button class="btn primary sm" data-action="inviteCaretaker">${icon('plus', 'sm')}Invite</button>` })}
-      <div class="list">${state.caretakers.map((c) => `<div class="row static"><span class="avatar">${initials(c.name)}</span><div class="grow"><div class="title">${esc(c.name)}</div><div class="meta">${LH.prettyPhone(c.phone)} · ${c.propertyIds.map((id) => esc(byId(state.properties, id).name)).join(', ')}</div></div></div>`).join('') || '<div class="empty">No caretakers yet.</div>'}</div>
+      <div class="list">${state.caretakers.map((c) => `<div class="row static"><span class="avatar">${initials(c.name)}</span><div class="grow"><div class="title">${esc(c.name)}</div><div class="meta">${LH.prettyPhone(c.phone)} · ${c.propertyIds.map((id) => esc((byId(state.properties, id) || NO_PROP).name)).join(', ')}</div></div></div>`).join('') || '<div class="empty">No caretakers yet.</div>'}</div>
       <section class="section"><div class="section-head"><h2>What caretakers can do</h2></div>
         <div class="card pad"><dl class="kv" style="grid-template-columns:auto 1fr">
-          ${[['check', 'Record cash payments — both you and the tenant get a receipt straight away'], ['check', 'See tenants and balances for their properties only'], ['check', 'Update repair requests'], ['x', 'See reports, payouts or other properties'], ['x', 'Edit or delete payments']].map(([i, txt]) => `<dt style="color:${i === 'check' ? 'var(--paid)' : 'var(--faint)'}">${icon(i, 'sm')}</dt><dd style="text-align:left;font-weight:450">${txt}</dd>`).join('')}
+          ${[['check', 'Record cash payments. The receipt shows in the app for you and the tenant'], ['check', 'See tenants and balances for their properties only'], ['check', 'Update repair requests'], ['x', 'See reports, payouts or other properties'], ['x', 'Edit or delete payments']].map(([i, txt]) => `<dt style="color:${i === 'check' ? 'var(--paid)' : 'var(--faint)'}">${icon(i, 'sm')}</dt><dd style="text-align:left;font-weight:450">${txt}</dd>`).join('')}
         </dl></div>
       </section>`;
   };
@@ -1738,9 +1845,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const ev = [
       ...state.payments.filter((p) => p.status !== 'rejected').map((p) => {
         const t = byId(state.tenants, p.tenantId);
-        const who = p.by === 'tenant' ? t.name : p.byName;
-        const text = p.status === 'pending' ? `${t.name} reported paying ${money(p.amount)} (${p.method}) — waiting for confirmation`
-          : p.by === 'tenant' ? `Paid ${money(p.amount)} by ${p.method}` : `Recorded ${money(p.amount)} ${p.method.toLowerCase()} from ${t.name}`;
+        const name = t ? t.name : 'a past tenant', who = p.by === 'tenant' ? name : p.byName || 'Landlord Hub';
+        const text = p.status === 'pending' ? `${name} reported paying ${money(p.amount)} (${p.method}) — waiting for confirmation`
+          : p.by === 'tenant' ? `Paid ${money(p.amount)} by ${p.method}` : `Recorded ${money(p.amount)} ${String(p.method || '').toLowerCase()} from ${name}`;
         return { date: p.date, who, text, ic: p.method === 'Cash' ? 'cash' : 'wallet', at: p.at || 0 };
       }),
       ...state.activity.map((a) => ({ ...a, ic: 'clock', at: a.at || 0 })),
@@ -1762,12 +1869,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       </div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Signing in</h2></div><div class="list">
         <div class="row static"><span class="tile neutral">${icon('phone')}</span><div class="grow"><div class="title">Phone number and one-time code</div><div class="meta">No password to remember</div></div></div>
-        <div class="row static"><span class="tile neutral">${icon('key')}</span><div class="grow"><div class="title">PIN or fingerprint on this phone</div><div class="meta">Set when you first sign in</div></div><span class="pill paid">On</span></div>
+        ${pinReady ? `<button class="row" data-action="pinSheet"><span class="tile neutral">${icon('key')}</span><div class="grow"><div class="title">PIN on this phone</div><div class="meta">${getPin() ? 'Asked each time the app opens' : 'Keep others using this phone out of your records'}</div></div><span class="pill ${getPin() ? 'paid' : ''}">${getPin() ? 'On' : 'Off'}</span></button>` : ''}
       </div></section>
       <section class="section"><div class="section-head"><h2>Your data</h2></div><div class="list">
         <button class="row" data-action="showPrivacy"><span class="tile neutral">${icon('file')}</span><div class="grow"><div class="title">Privacy notice</div><div class="meta">What we collect and why</div></div>${icon('chev', 'chev')}</button>
         <button class="row" data-action="exportMine"><span class="tile neutral">${icon('download')}</span><div class="grow"><div class="title">Download my data</div><div class="meta">A copy of everything we hold about you</div></div></button>
-        <button class="row" data-action="deleteMe"><span class="tile neutral" style="color:var(--overdue)">${icon('x')}</span><div class="grow"><div class="title" style="color:var(--overdue)">Delete my account</div><div class="meta">Rent records the law requires us to keep are kept, everything else is erased</div></div></button>
+        <button class="row" data-action="deleteMe"><span class="tile neutral" style="color:var(--overdue)">${icon('x')}</span><div class="grow"><div class="title" style="color:var(--overdue)">Delete my account</div><div class="meta">Erase the records on this phone</div></div></button>
       </div></section>
       <div class="small faint mt" style="padding:0 2px">Landlord Hub keeps only names, phone numbers and rent records. It never asks for an NRC, passport or TPIN.</div>`;
   }
@@ -1799,8 +1906,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           : `<button class="btn ghost block mt-s" data-action="replyRent">${icon('chat', 'sm')}Can't pay today? Tell ${lf} when</button>`) : ''}
         ${pend.length ? `<div class="banner">${icon('clock', 'sm')}<span>${money(sum(pend, (x) => x.amount))} you reported is waiting for ${esc(first(state.landlord.name))} to confirm.</span></div>` : ''}
       </div>
+      ${(() => { const c = tenantNotesCard(true); return c ? `<div class="mt">${c}</div>` : ''; })()}
       <div class="cols"><div class="col">
-      ${cur ? `<section class="section"><div class="section-head"><h2>${esc(cur.label)}</h2></div>
+      ${a.periods.filter((p) => p.state !== 'paid').length > 1 ? `<section class="section"><div class="section-head"><h2>What you owe</h2></div><div class="card pad">${rentSum(a)}</div></section>` : cur ? `<section class="section"><div class="section-head"><h2>${esc(cur.label)}</h2></div>
         <div class="card pad"><dl class="kv">
           <dt>Rent</dt><dd>${money(cur.rent)}</dd>
           ${cur.service ? `<dt>${esc(u.serviceName || 'Service charge')}</dt><dd>${money(cur.service)}</dd>` : ''}
@@ -1814,12 +1922,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <a class="card pad link-card" href="#/reference" style="color:inherit"><span class="at-icon">${icon('shield')}</span><div class="grow"><strong>Paid on time ${rec.onTime} of ${rec.total} ${plural(rec.word, rec.total)}</strong><div class="small muted">Share your rent reference with a landlord you want to rent from next.</div></div>${icon('chev', 'chev')}</a>
       </section>` : ''}
       </div><div class="col">
-      <section class="section"><div class="section-head"><h2>Messages</h2>${thread.length > 3 ? `<button class="link-btn" data-action="conversation" data-id="${t.id}">See all</button>` : ''}</div>
+      <section class="section"><div class="section-head"><h2>Messages</h2>${thread.length > 3 ? `<button class="link-btn" data-action="conversation" data-id="${esc(t.id)}">See all</button>` : ''}</div>
         <div class="card pad">${thread.length ? threadHTML(t.id, 'tenant', 3) : `<div class="small muted">Reply to a notice, or tell ${lf} when you'll pay. No need to call.</div>`}
           <button class="btn block mt" data-action="writeLandlord">${icon('chat', 'sm')}Write to ${lf}</button></div>
       </section>
       ${latest ? `<section class="section"><div class="section-head"><h2>Latest notice</h2><a href="#/notices">All notices</a></div>
-        <button class="list row" data-action="viewNotice" data-id="${latest.id}" style="align-items:flex-start"><span class="tile">${icon('notice')}</span><div class="grow"><div class="title">${esc(latest.title)}</div><div class="notice-body">${esc(latest.body)}</div><div class="meta mt-s">${fmtDay(parse(latest.date))}</div></div></button>
+        <button class="list row" data-action="viewNotice" data-id="${esc(latest.id)}" style="align-items:flex-start"><span class="tile">${icon('notice')}</span><div class="grow"><div class="title">${esc(latest.title)}</div><div class="notice-body">${esc(latest.body)}</div><div class="meta mt-s">${fmtDay(parse(latest.date))}</div></div></button>
       </section>` : ''}
       <section class="section"><div class="section-head"><h2>Your landlord</h2></div>
         <div class="card pad"><div style="display:flex;gap:12px;align-items:center"><span class="avatar">${initials(state.landlord.name)}</span><div><div style="font-weight:600">${esc(state.landlord.name)}</div><div class="small muted">${LH.prettyPhone(state.landlord.phone)}</div></div></div>
@@ -1831,6 +1939,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const pid = unitOf(t).propertyId;
     return state.notices.filter((n) => n.audience === 'all' || n.audience === pid || n.audience === t.id || (Array.isArray(n.audience) && n.audience.includes(t.id))).sort((a, b) => (a.date < b.date ? 1 : -1));
   }
+  TN.reminders = function () {
+    const on = myRemind(), own = lsGet(MY_REMIND + session.id);
+    return `${head('Rent reminders', { back: 'account', sub: esc(LH.remindWords(on)) })}
+      ${tenantNotesCard()}
+      <section class="section"><div class="section-head"><h2>When to remind me</h2>${own ? '<button class="link-btn" data-action="myReminderReset">Use the usual days</button>' : ''}</div>
+      <div class="list">${remindSwitches(on, 'toggleMyReminder')}</div>
+      <div class="small muted mt-s">These days are for your phone only.</div></section>`;
+  };
   TN.reference = function () { return referenceView(myTenant(), 'home'); };
   TN.receipts = function () {
     const t = myTenant(), a = acct(t);
@@ -1840,14 +1956,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   TN.notices = function () {
     const list = myNotices(myTenant());
     return `${head('Notices', { sub: `From ${esc(state.landlord.name)}` })}
-      <div class="list">${list.map((n) => `<button class="row" data-action="viewNotice" data-id="${n.id}" style="align-items:flex-start"><span class="tile">${icon('notice')}</span><div class="grow"><div class="title">${esc(n.title)}</div><div class="notice-body">${esc(n.body)}</div><div class="meta mt-s">${fmtDay(parse(n.date))}</div></div></button>`).join('') || '<div class="empty">No notices yet.</div>'}</div>`;
+      <div class="list">${list.map((n) => `<button class="row" data-action="viewNotice" data-id="${esc(n.id)}" style="align-items:flex-start"><span class="tile">${icon('notice')}</span><div class="grow"><div class="title">${esc(n.title)}</div><div class="notice-body">${esc(n.body)}</div><div class="meta mt-s">${fmtDay(parse(n.date))}</div></div></button>`).join('') || '<div class="empty">No notices yet.</div>'}</div>`;
   };
   TN.requests = function () {
     const list = state.requests.filter((r) => r.tenantId === session.id).sort((a, b) => (a.date < b.date ? 1 : -1));
     return `${head('Repairs', { sub: 'Report something that needs fixing', action: `<button class="btn primary sm" data-action="newRequest">${icon('plus', 'sm')}New</button>` })}
       <div class="list">${list.map(requestRow).join('') || '<div class="empty">Nothing reported. Tap New if something needs fixing.</div>'}</div>`;
   };
-  TN.account = function () { return tenantSmsCard() + privacyView('') + textSizeCard() + demoControls(); };
+  TN.account = function () { return tenantSmsCard() + `<section class="section"><div class="list"><a class="row" href="#/reminders"><span class="tile">${icon('bell')}</span><div class="grow"><div class="title">Rent reminders</div><div class="meta">${esc(LH.remindWords(myRemind()))}</div></div>${icon('chev', 'chev')}</a></div></section>` + privacyView('') + textSizeCard() + demoControls(); };
 
   /* =====================================================================
      CARETAKER
@@ -1862,7 +1978,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const today = sum(mine.filter((p) => p.date === iso(t)), (p) => p.amount);
     const month = sum(mine.filter((p) => parse(p.date).getMonth() === t.getMonth() && parse(p.date).getFullYear() === t.getFullYear()), (p) => p.amount);
     const late = careTenants().map((x) => ({ t: x, a: acct(x) })).filter((s) => s.a.balance > 0).sort((x, y) => y.a.daysLate - x.a.daysLate);
-    return `${head(`Hello, ${first(c.name)}`, { sub: c.propertyIds.map((id) => esc(byId(state.properties, id).name)).join(' · ') })}
+    return `${head(`Hello, ${first(c.name)}`, { sub: c.propertyIds.map((id) => esc((byId(state.properties, id) || NO_PROP).name)).join(' · ') })}
       <button class="btn primary block lg" data-action="recordPayment">${icon('cash')}Record cash payment</button>
       <div class="stats two mt raised" data-collapse>
         <div class="card stat" data-short="Today"><div class="label">You collected today</div><div class="value">${money(today)}</div></div>
@@ -1871,12 +1987,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <section class="section"><div class="section-head"><h2>Still to pay</h2></div>
         <div class="list">${late.map((s) => tenantRow(s.t, { href: 'tenants' })).join('') || '<div class="empty">Everyone has paid.</div>'}</div>
       </section>
-      <div class="banner">${icon('info', 'sm')}<span>When you record cash, ${esc(first(state.landlord.name))} and the tenant both get a receipt by WhatsApp straight away.</span></div>`;
+      <div class="banner">${icon('info', 'sm')}<span>When you record cash, ${esc(first(state.landlord.name))} and the tenant can both see the receipt in the app.</span></div>`;
   };
   C.tenants = function () {
     const list = careTenants();
     return `${head('Tenants', { sub: `${list.length} tenants` })}
-      <div class="list">${list.map((t) => { const a = acct(t); return `<button class="row" data-action="recordPayment" data-id="${t.id}"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${esc(where(t))}</div></div><div class="end">${pill(a)}<span class="small muted num">${a.balance > 0 ? money(a.balance) : ''}</span></div></button>`; }).join('')}</div>
+      <div class="list">${list.map((t) => { const a = acct(t); return `<button class="row" data-action="recordPayment" data-id="${esc(t.id)}"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${esc(where(t))}</div></div><div class="end">${pill(a)}<span class="small muted num">${a.balance > 0 ? money(a.balance) : ''}</span></div></button>`; }).join('')}</div>
       <div class="small faint mt" style="padding:0 2px">Tap a tenant to record a cash payment.</div>`;
   };
   C.activity = function () { return L.activity(); };
@@ -1907,7 +2023,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <label class="field"><span class="label">Tenant</span>
           <select class="input" name="tenant" required data-input="payTenant">
             <option value="">Choose a tenant</option>
-            ${pool.map((x) => { const xa = acct(x); return `<option value="${x.id}" ${t && t.id === x.id ? 'selected' : ''}>${esc(x.name)} — ${esc(unitOf(x).label)}${xa.balance > 0 ? ' · owes ' + money(xa.balance) : ''}</option>`; }).join('')}
+            ${pool.map((x) => { const xa = acct(x); return `<option value="${esc(x.id)}" ${t && t.id === x.id ? 'selected' : ''}>${esc(x.name)} — ${esc(unitOf(x).label)}${xa.balance > 0 ? ' · owes ' + money(xa.balance) : ''}</option>`; }).join('')}
           </select></label>
         <label class="field"><span class="label">Amount</span>
           <div class="input-group"><span class="prefix">K</span><input class="input big" name="amount" type="number" inputmode="decimal" min="1" step="0.01" required value="${amt}" data-input="payAmount"></div></label>
@@ -1916,9 +2032,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         ${isCare ? '<input type="hidden" name="method" value="Cash">' : `<div class="field"><span class="label">How did they pay?</span><div class="seg">${methods.map((m, i) => `<label><input type="radio" name="method" value="${m}" ${i === 0 ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div></div>`}
         <div class="btn-row">
           <label class="field" style="flex:1"><span class="label">Date</span><input class="input" type="date" name="date" value="${iso(T())}" max="${iso(T())}" required></label>
-          <label class="field" style="flex:1.3"><span class="label">Reference <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="ref" placeholder="e.g. MP2411…"></label>
+          <label class="field" style="flex:1.3"><span class="label">Reference <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="ref" maxlength="60" placeholder="e.g. MP2411…"></label>
         </div>
-        <button class="btn primary block lg" type="submit">${icon('check')}Save and send receipt</button>
+        <button class="btn primary block lg" type="submit">${icon('check')}Save payment</button>
       </form>`);
   }
   /* ---------- Payments from mobile money messages ----------
@@ -1927,7 +2043,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
      against their rent straight away. Anything unclear is shown for the landlord to decide. */
   function tenantByLine(phone) {
     if (!phone) return null;
-    return activeTenants().find((t) => LH.cleanPhone(t.phone) === phone || (t.lines || []).some((l) => LH.cleanPhone(l) === phone)) || null;
+    // Two tenants sharing a line: the number alone can't say who paid, so the landlord chooses.
+    const hits = activeTenants().filter((t) => LH.cleanPhone(t.phone) === phone || (t.lines || []).some((l) => LH.cleanPhone(l) === phone));
+    return hits.length === 1 ? hits[0] : null;
   }
   function tenantByName(name) {
     if (!name) return null;
@@ -1939,7 +2057,21 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const smsKey = (m) => (m.ref ? 'ref:' + m.ref.toUpperCase() : `x:${m.phone}|${m.amount}|${m.date}`);
   function alreadyRecorded(m) {
     const k = smsKey(m);
-    return state.payments.some((p) => p.status !== 'rejected' && (p.smsKey === k || (m.ref && p.ref && p.ref.toUpperCase() === m.ref.toUpperCase())));
+    return state.payments.some((p) => p.status === 'confirmed' && (p.smsKey === k || refTaken(p, m.ref)));
+  }
+  const refTaken = (p, ref) => !!ref && [p.ref, p.smsTxn].some((x) => x && String(x).toUpperCase() === String(ref).toUpperCase());
+  const nearSame = (p, x, days) => p.tenantId === x.tenantId && Math.abs(p.amount - x.amount) < 0.005 && Math.abs(LH.daysBetween(parse(p.date), parse(x.date))) <= days;
+  /* Money that came in for a tenant, from its message. If the tenant already told the landlord about this
+     payment, that one is confirmed, so it is counted once; otherwise a new payment is recorded. */
+  function recordFromSms(t, m, byName) {
+    const date = m.date && m.date <= iso(T()) ? m.date : iso(T()), want = { tenantId: t.id, amount: m.amount, date };
+    const told = state.payments.filter((p) => p.status === 'pending' && nearSame(p, want, 3))
+      .sort((a, b) => refTaken(b, m.ref) - refTaken(a, m.ref) || (a.at || 0) - (b.at || 0))[0];
+    const wallet = LH.wallet(m.net || LH.network(state.landlord.phone));
+    if (!told) return addPayment({ ...want, method: wallet, ref: m.ref || '', by: 'landlord', byName, status: 'confirmed', smsKey: smsKey(m), fromSms: true });
+    Object.assign(told, { status: 'confirmed', receipt: nextReceipt(told.date), at: Date.now(), verified: 'sms', smsTxn: m.ref || '', smsKey: smsKey(m) });
+    if (!told.ref) told.ref = m.ref || '';
+    save(); return told;
   }
   function smsSheet(prefill = '') {
     openSheet(`${sheetHead('Record from a payment SMS')}
@@ -1978,7 +2110,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       // from an ordinary number) could be fake, so the landlord checks them first.
       if (m.unverified) return ask.push({ m, guess: t || tenantByName(m.name) });
       if (t) {
-        const p = addPayment({ tenantId: t.id, amount: m.amount, date: m.date && m.date <= iso(T()) ? m.date : iso(T()), method: LH.wallet(m.net || LH.network(state.landlord.phone)), ref: m.ref || '', by: 'landlord', byName: me().name, status: 'confirmed', smsKey: smsKey(m), fromSms: true });
+        const p = recordFromSms(t, m, me().name);
         batch.push(p.id); done.push({ m, t, p });
       } else ask.push({ m, guess: tenantByName(m.name) });
     });
@@ -1991,11 +2123,11 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     ui.smsAsk = ask;
     const line = (m) => `${money(m.amount)} · ${LH.wallet(m.net || LH.network(state.landlord.phone))}${m.ref ? ` · Ref ${esc(m.ref)}` : ''}`;
     setSheet(`${sheetHead(done.length ? (auto ? 'Rent received by MoMo / Airtel' : 'Payments recorded') : auto ? 'Money received' : 'Messages read')}
-      ${done.length ? `<section class="sms-group"><h3>${icon('check', 'sm')}Recorded (${done.length})</h3>${auto ? '<p class="small muted">Read from your MoMo and Airtel messages and taken off what each tenant owes.</p>' : ''}<div class="list">${done.map(({ m, t, p }) => `<div class="row-wrap"><button class="row" data-action="receipt" data-id="${p.id}"><span class="tile">${icon('wallet')}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${line(m)}</div><div class="meta">From ${LH.prettyPhone(m.phone)} · receipt ${esc(p.receipt)}</div></div></button><a class="btn sm" href="${LH.waLink(t.phone, receiptMessage(t, p))}" target="_blank" rel="noopener" aria-label="Send ${esc(first(t.name))} a thank-you on WhatsApp">${icon('chat', 'sm')}Thank</a></div>`).join('')}</div></section>` : ''}
+      ${done.length ? `<section class="sms-group"><h3>${icon('check', 'sm')}Recorded (${done.length})</h3>${auto ? '<p class="small muted">Read from your MoMo and Airtel messages and taken off what each tenant owes.</p>' : ''}<div class="list">${done.map(({ m, t, p }) => `<div class="row-wrap"><button class="row" data-action="receipt" data-id="${esc(p.id)}"><span class="tile">${icon('wallet')}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${line(m)}</div><div class="meta">From ${LH.prettyPhone(m.phone)} · receipt ${esc(p.receipt)}</div></div></button><a class="btn sm" href="${LH.waLink(t.phone, receiptMessage(t, p))}" target="_blank" rel="noopener" aria-label="Send ${esc(first(t.name))} a thank-you on WhatsApp">${icon('chat', 'sm')}Thank</a></div>`).join('')}</div></section>` : ''}
       ${ask.length ? `<section class="sms-group"><h3>${icon('info', 'sm')}Needs you (${ask.length})</h3>${ask.some((x) => x.m.unverified) ? `<p class="small muted"><strong>Check your mobile money balance first.</strong> ${ask.every((x) => x.m.unverified) ? "These messages didn't" : "Some of these didn't"} come from MTN, Airtel or Zamtel directly, so they could be fake. Only record money you can see arrived.</p>` : ''}<p class="small muted">Choose who paid. A new number will be added to their lines for next time.</p>
         ${ask.map(({ m, guess }, i) => `<form class="card pad sms-ask" data-form="smsAssign"><input type="hidden" name="i" value="${i}">
           <div class="title" style="font-weight:700">${money(m.amount)}${m.name ? ` from ${esc(m.name)}` : ''}</div><div class="meta">${m.phone ? LH.prettyPhone(m.phone) : 'No number in the message'}${m.ref ? ` · Ref ${esc(m.ref)}` : ''}</div>
-          <div class="btn-row mt-s"><select class="input" name="tenant" required style="flex:1.6"><option value="">Who paid?</option>${activeTenants().map((t) => `<option value="${t.id}" ${guess && guess.id === t.id ? 'selected' : ''}>${esc(t.name)} — ${esc(unitOf(t).label)}</option>`).join('')}</select><button class="btn primary" type="submit">Record</button></div>
+          <div class="btn-row mt-s"><select class="input" name="tenant" required style="flex:1.6"><option value="">Who paid?</option>${activeTenants().map((t) => `<option value="${esc(t.id)}" ${guess && guess.id === t.id ? 'selected' : ''}>${esc(t.name)} — ${esc(unitOf(t).label)}</option>`).join('')}</select><button class="btn primary" type="submit">Record</button></div>
           ${m.unverified ? `<div class="help">Not from MTN, Airtel or Zamtel directly.</div>` : guess ? `<div class="help">The name matches ${esc(guess.name)}. Check before recording.</div>` : ''}</form>`).join('')}</section>` : ''}
       ${dup.length ? `<p class="small muted mt">${dup.length} message${dup.length === 1 ? ' was' : 's were'} already recorded, so ${dup.length === 1 ? 'it was' : 'they were'} skipped.</p>` : ''}
       ${!found.length ? `<div class="empty">No money received was found in what you pasted. Paste the whole message from MTN MoMo or Airtel Money, including the amount.</div>` : ''}
@@ -2036,7 +2168,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       }
       const wallet = LH.wallet(m.net || LH.network(state.landlord.phone));
       if (t) {
-        addPayment({ tenantId: t.id, amount: m.amount, date: m.date && m.date <= iso(T()) ? m.date : iso(T()), method: wallet, ref: m.ref || '', by: 'landlord', byName: 'Automatic (' + wallet + ')', status: 'confirmed', smsKey: smsKey(m), fromSms: true });
+        recordFromSms(t, m, 'Automatic (' + wallet + ')');
         state.activity.push({ id: LH.uid('a'), date: iso(T()), who: 'Landlord Hub', text: `Recorded ${money(m.amount)} from ${t.name} (${m.phone ? LH.prettyPhone(m.phone) : 'matched by name'}) from a ${wallet} message`, at: Date.now() });
       } else {
         state.smsWaiting = state.smsWaiting || [];
@@ -2186,6 +2318,16 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     if (per === 'month') opts.push([a.per * 3 + Math.max(0, a.balance), `${a.balance > 0 ? 'Owed + ' : ''}3 months ${money(a.per * 3 + Math.max(0, a.balance))}`]);
     return opts.map(([v, l]) => `<button type="button" class="chip${Number(current) === v ? ' active' : ''}" data-action="quickAmount" data-v="${v}">${l}</button>`).join('');
   }
+  /* The rent still owed as a sum that always adds up: what was charged, less what has been paid towards it. */
+  function rentSum(a) {
+    const open = a.periods.filter((p) => p.state !== 'paid' && p.amount > 0);
+    if (a.balance <= 0 || !open.length) return '';
+    const total = sum(open, (p) => p.amount), rows = open.length > 4
+      ? `<dt>Rent for ${open.length} periods</dt><dd>${money(total)}</dd>`
+      : open.map((p) => `<dt>Rent, ${esc(p.label)}</dt><dd>${money(p.amount)}</dd>`).join('');
+    return `<dl class="kv">${rows}<dt>Paid</dt><dd>−${money(sum(open, (p) => p.paidAmt || 0))}</dd><dt class="total">Left to pay</dt><dd class="total">${money(a.balance)}</dd></dl>`;
+  }
+  const afterPaying = (a) => (a.balance > 0 ? `${money(a.balance)} left to pay` : a.balance < 0 ? `Rent fully paid, ${money(-a.balance)} paid ahead` : 'Rent fully paid');
   function payHelp(t, amount) {
     if (!t) return 'Choose a tenant to see their balance.';
     const a = acct(t), v = Number(amount) || 0;
@@ -2193,7 +2335,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const after = a.balance - v;
     if (after > 0) return `${money(after)} will still be owed after this payment.`;
     if (after === 0) return 'This clears the balance.';
-    const periods = Math.floor(-after / a.per + 0.0001);
+    const periods = a.per > 0 ? Math.floor(-after / a.per + 0.0001) : 0;
     const unitsAhead = a.unit.period === 'term' ? periods : periods * LH.every(t, a.unit), word = a.unit.period === 'term' ? 'term' : 'month';
     return `Clears the balance and leaves ${money(-after)} as advance rent${periods ? ` (${unitsAhead} ${word}${unitsAhead === 1 ? '' : 's'})` : ''}.`;
   }
@@ -2358,8 +2500,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <h2>${money(p.amount)}</h2>
       <div style="font-weight:650;margin-top:6px">Paid</div>
       <div class="what">${esc(msg || `${t.name} · ${p.method}`)}</div>
+      <div class="num" style="font-weight:650;margin-top:10px">${afterPaying(acct(t))}</div>
       <div class="small faint mt-s">Receipt ${esc(p.receipt)}</div>
-      <div class="btn-row mt" style="margin-top:22px"><button class="btn" data-action="receipt" data-id="${p.id}">${icon('receipt', 'sm')}View receipt</button><button class="btn primary" data-action="closeSheet">Done</button></div>
+      <div class="btn-row mt" style="margin-top:22px"><button class="btn" data-action="receipt" data-id="${esc(p.id)}">${icon('receipt', 'sm')}View receipt</button><button class="btn primary" data-action="closeSheet">Done</button></div>
     </div>`);
     render();
   }
@@ -2415,8 +2558,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   function receiptSheet(id) {
     const p = byId(state.payments, id); if (!p) return;
-    const t = byId(state.tenants, p.tenantId), u = unitOf(t);
-    const a = acct(t);
+    const t = byId(state.tenants, p.tenantId); if (!t) return toast('This tenant is no longer in your records');
+    const u = placeOfPayment(p), a = acct(t);
     const text = `OFFICIAL RECEIPT ${p.receipt}\n\nReceived from: ${t.name}\nAmount: ${money(p.amount)}\nFor: Rent – ${u.label}, ${propOf(u).name}\nDate paid: ${LH.fmtFormal(parse(p.date))}\nPayment method: ${p.method}${p.ref ? ' (Ref: ' + p.ref + ')' : ''}\nBalance outstanding: ${money(Math.max(0, a.balance))}\n\n${signoffFor(t)}\nIssued via Landlord Hub`;
     const L0 = state.landlord, prop = propOf(u);
     ensureWatermark();
@@ -2456,14 +2599,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   }
 
   function remindSheet(ids) {
-    const list = ids.map((id) => byId(state.tenants, id));
+    const list = ids.map((id) => byId(state.tenants, id)).filter(Boolean); if (!list.length) return;
     const one = list.length === 1;
     openSheet(`${sheetHead(one ? `Remind ${first(list[0].name)}` : `Remind ${list.length} tenants`)}
       ${one ? `<div class="prose small card pad" style="background:var(--surface-2)">${linkText(reminderFor(list[0]))}</div>
-        <div class="small faint mt-s">In ${LH.LANGS[list[0].lang || 'en']} · ${LH.prettyPhone(list[0].phone)}</div>
+        <div class="small faint mt-s">${LH.prettyPhone(list[0].phone)}</div>
         <div class="btn-row mt"><a class="btn primary" href="${LH.waLink(list[0].phone, reminderFor(list[0]))}" target="_blank" rel="noopener" data-after="reminded" data-id="${list[0].id}">${icon('chat', 'sm')}WhatsApp</a><a class="btn" href="${LH.smsLink(list[0].phone, reminderFor(list[0]))}" data-after="reminded" data-id="${list[0].id}">${icon('sms', 'sm')}SMS</a></div>`
-      : `<div class="small muted" style="margin-bottom:12px">Each message is written in the tenant's language with their own amount.</div>
-        <div class="list">${list.map((t) => { const a = acct(t); const sent = state.remindedAt[t.id] === iso(T()); return `<div class="row-wrap"><div class="row static"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${a.balance > 0 ? `${money(a.balance)} owed` : `${money(a.per)} due ${fmtDay(a.dueDate)}`} · ${LH.LANGS[t.lang || 'en']}</div></div></div><a class="btn sm${sent ? '' : ' primary'}" href="${LH.waLink(t.phone, reminderFor(t))}" target="_blank" rel="noopener" data-after="reminded" data-id="${t.id}">${sent ? 'Sent' : 'Send'}</a></div>`; }).join('')}</div>`}
+      : `<div class="small muted" style="margin-bottom:12px">Each message is already written with the tenant's own amount.</div>
+        <div class="list">${list.map((t) => { const a = acct(t); const sent = state.remindedAt[t.id] === iso(T()); return `<div class="row-wrap"><div class="row static"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${a.balance > 0 ? `${money(a.balance)} owed` : `${money(a.nextAmount)} due ${fmtDay(a.dueDate)}`}</div></div></div><a class="btn sm${sent ? '' : ' primary'}" href="${LH.waLink(t.phone, reminderFor(t))}" target="_blank" rel="noopener" data-after="reminded" data-id="${esc(t.id)}">${sent ? 'Sent' : 'Send'}</a></div>`; }).join('')}</div>`}
       <div class="small faint mt">${window.LHNative && window.LHNative.notify ? `Rent reminders on this phone are ${rentNotesOn() ? 'on' : 'off'}.` : 'Your phone can remind you when rent is due (Android app).'} <a href="#/reminders" data-action="closeSheet">Reminder settings</a></div>`);
   }
 
@@ -2485,7 +2628,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const allOn = all.length > 0 && all.every((t) => picked.has(t.id));
     openSheet(`${sheetHead('New notice')}
       <form data-form="sendNotice">
-        <div class="field"><span class="label">Start from</span><div class="chips">${LH.templates.map((x) => `<button type="button" class="chip${x.id === tpl ? ' active' : ''}" data-action="pickTemplate" data-tpl="${x.id}" data-tenant="${tt ? tt.id : ''}">${x.name}</button>`).join('')}</div></div>
+        <div class="field"><span class="label">Start from</span><div class="chips">${LH.templates.map((x) => `<button type="button" class="chip${x.id === tpl ? ' active' : ''}" data-action="pickTemplate" data-tpl="${x.id}" data-tenant="${esc(tt ? tt.id : '')}">${x.name}</button>`).join('')}</div></div>
         <fieldset class="field recipients">
           <legend class="label">Send to</legend>
           <button type="button" class="pick-toggle" data-action="togglePicks" aria-expanded="false" aria-controls="pick-panel">
@@ -2495,8 +2638,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           </button>
           <div class="pick-panel" id="pick-panel"><div class="pick-inner">
           <label class="pick-all"><input type="checkbox" data-input="pickAll" ${allOn ? 'checked' : ''}><span class="pick-box" aria-hidden="true">${icon('check', 'sm')}</span><span class="grow"><strong>Select all tenants</strong><span class="pick-sub">${all.length} tenants</span></span></label>
-          <div class="pick-props"><span class="pick-hint">Or tick everyone in one building:</span><div class="chips">${liveProps().map((p) => `<button type="button" class="chip" data-action="pickProperty" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div></div>
-          <div class="pick-list">${all.map((t) => `<label class="pick-row"><input type="checkbox" name="to" value="${t.id}" data-input="pickOne" ${picked.has(t.id) ? 'checked' : ''}><span class="pick-box" aria-hidden="true">${icon('check', 'sm')}</span><span class="grow"><span class="pick-name">${esc(t.name)}</span><span class="pick-sub">${esc(where(t))}</span></span></label>`).join('')}</div>
+          <div class="pick-props"><span class="pick-hint">Or tick everyone in one building:</span><div class="chips">${liveProps().map((p) => `<button type="button" class="chip" data-action="pickProperty" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div></div>
+          <div class="pick-list">${all.map((t) => `<label class="pick-row"><input type="checkbox" name="to" value="${esc(t.id)}" data-input="pickOne" ${picked.has(t.id) ? 'checked' : ''}><span class="pick-box" aria-hidden="true">${icon('check', 'sm')}</span><span class="grow"><span class="pick-name">${esc(t.name)}</span><span class="pick-sub">${esc(where(t))}</span></span></label>`).join('')}</div>
           <div class="pick-count" id="pick-count" aria-live="polite">${pickCountText(picked.size, all.length)}</div>
           <button type="button" class="btn block mt-s" data-action="togglePicks">Done</button>
           </div></div>
@@ -2509,8 +2652,18 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <label><input type="checkbox" name="ch" value="whatsapp" checked><span>WhatsApp</span></label>
           <label><input type="checkbox" name="ch" value="sms"><span>SMS</span></label>
         </div></div>
-        <button class="btn primary block lg" type="submit">${icon('send')}Send notice</button>
+        <button class="btn primary block lg" type="submit">${icon('send')}Save and send</button>
       </form>`);
+  }
+  // WhatsApp and SMS only send from the landlord's own phone, so each tenant gets a Send button.
+  function noticeSendSheet(id) {
+    const n = byId(state.notices, id); if (!n) return;
+    const list = audienceTenants(n.audience), sent = n.sentTo || [], text = `${n.title.toUpperCase()}\n\n${n.body}`, sms = !n.channels.includes('whatsapp');
+    openSheet(`${sheetHead('Send the notice')}
+      <p class="small muted" style="margin:-4px 0 14px">${n.channels.includes('app') ? 'Tenants who use the app can already read it there. ' : ''}Tap Send next to each name. ${sms ? 'Your messages app' : 'WhatsApp'} opens with the notice written, and you tap send.</p>
+      <div class="list">${list.map((t) => `<div class="row-wrap"><div class="row static"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${LH.prettyPhone(t.phone)}</div></div></div>
+        ${!sms && n.channels.includes('sms') ? `<a class="btn sm" href="${LH.smsLink(t.phone, text)}" data-after="noticed" data-n="${esc(n.id)}" data-id="${esc(t.id)}">SMS</a>` : ''}<a class="btn sm${sent.includes(t.id) ? '' : ' primary'}" href="${sms ? LH.smsLink(t.phone, text) : LH.waLink(t.phone, text)}" ${sms ? '' : 'target="_blank" rel="noopener"'} data-after="noticed" data-n="${esc(n.id)}" data-id="${esc(t.id)}">${sent.includes(t.id) ? 'Opened' : 'Send'}</a></div>`).join('')}</div>
+      <button class="btn block mt" data-action="closeSheet">Done</button>`);
   }
   const pickCountText = (n, total) => (n === 0 ? 'Nobody ticked yet' : n === total ? `All ${total} tenants will get this notice` : `${n} tenant${n === 1 ? '' : 's'} will get this notice`);
   // What the closed drop-down says: "All 11 tenants", "Natasha Phiri", "Natasha Phiri and 2 others".
@@ -2527,18 +2680,6 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   }
 
   function addTenantSheet(unitId) { tenantFormSheet(null, unitId); }
-  // Move a tenant to another space. The new space is theirs today; its rent starts next period.
-  function moveSheet(id) {
-    const t = byId(state.tenants, id); if (!t) return;
-    const groups = placeChoices(null);
-    const tn = LH.currentTenancy(state, t);
-    const np = tn ? LH.nextPeriodStart(state, tn, T()) : { next: T() };
-    openSheet(`${sheetHead(`Move ${esc(first(t.name))}`)}
-      <p class="muted">Now in <strong>${esc(where(t))}</strong>.</p>
-      ${groups.length ? `<label class="field mt"><span class="label">Moving to</span><select class="input" name="moveTo">${groups.map((g) => `<optgroup label="${esc(g.label)}">${g.opts.map((o) => `<option value="${esc(o.value)}">${esc(o.text)}</option>`).join('')}</optgroup>`).join('')}</select></label>
-      <div class="banner">${icon('info', 'sm')}<span>The new space is ${esc(first(t.name))}'s from today. Rent for it starts at the next rent period (${fmtDate(np.next)}); the current period stays at the old rent. Past payments stay with this tenancy.</span></div>
-      <button class="btn primary block lg mt" data-action="confirmMove" data-id="${t.id}">Move ${esc(first(t.name))}</button>` : '<div class="empty">There is no empty space to move to. Add a room first.</div>'}`);
-  }
 
   /* One form for adding a tenant and for editing one later: every detail can be changed.
      The house/room list only offers the landlord's own (vacant ones, plus the tenant's current unit). */
@@ -2590,9 +2731,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     if (!sel && units.length) sel = units[0].value;
     openSheet(`${sheetHead(editing ? `Edit ${first(t.name)}'s details` : 'Add a tenant')}
       <form data-form="${editing ? 'editTenant' : 'addTenant'}" autocomplete="off">
-        ${editing ? `<input type="hidden" name="id" value="${t.id}">` : ''}
+        ${editing ? `<input type="hidden" name="id" value="${esc(t.id)}">` : ''}
         <div id="new-person">
-        <label class="field"><span class="label">Full name</span><input class="input" name="name" required placeholder="e.g. Mapalo Chirwa" value="${editing ? esc(t.name) : ''}"></label>
+        <label class="field"><span class="label">Full name</span><input class="input" name="name" required maxlength="80" placeholder="e.g. Mapalo Chirwa" value="${editing ? esc(t.name) : ''}"></label>
         <label class="field"><span class="label">Phone number</span><div class="input-group"><span class="prefix">+260</span><input class="input" name="phone" type="tel" inputmode="tel" required placeholder="96 123 4567" data-input="phoneNet" value="${editing ? esc(LH.cleanPhone(t.phone).slice(1)) : ''}"></div><div class="help" id="net-help">${editing ? 'Their app account uses this number to sign in.' : 'After saving, you can send them a link to join you on the app.'}</div></label>
         <label class="field"><span class="label">Name on their line <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="momoName" maxlength="60" autocapitalize="characters" placeholder="e.g. MAPALO CHIRWA" value="${editing ? esc(t.momoName || '') : ''}"><div class="help">The name the line is registered in: what MoMo or Airtel shows when they send money.</div></label>
         <div class="field"><span class="label">Other lines they pay from <span class="faint" style="font-weight:400">(optional)</span></span>
@@ -2600,12 +2741,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <button type="button" class="btn sm block mt-s" data-action="addLine">${icon('plus', 'sm')}Add another line</button>
           <div class="help">Add every MTN, Airtel or Zamtel number they might send rent from. Money from any of these lines is matched to ${editing ? esc(first(t.name)) : 'this tenant'}.</div></div>
         </div>
-        ${editing ? `<div class="field"><span class="label">Where they live</span><div class="card pad" style="background:var(--surface-2)"><strong>${esc(where(t))}</strong><div class="small muted">To move ${esc(first(t.name))} to another room, use <em>Move to another room</em> on their page. Their past rent stays as it was.</div></div><input type="hidden" name="unit" value="${esc(t.unitId)}"></div>` : `
+        ${editing ? `<div class="field"><span class="label">Where they live</span><div class="card pad" style="background:var(--surface-2)"><strong>${esc(where(t))}</strong></div><input type="hidden" name="unit" value="${esc(t.unitId)}"></div>` : `
         <fieldset class="field" ${pastTenants().length ? '' : 'hidden'}><legend class="label">Who is moving in?</legend><div class="seg">
           <label><input type="radio" name="who" value="new" checked data-input="whoMoves"><span>Someone new</span></label>
           <label><input type="radio" name="who" value="returning" data-input="whoMoves"><span>Someone who rented before</span></label>
         </div>
-        <label class="field mt-s" id="returning-field" hidden><span class="label">Who is coming back?</span><select class="input" name="returning" disabled>${pastTenants().map((x) => `<option value="${x.id}">${esc(x.name)} · left ${fmtDate(parse(x.ended))}</option>`).join('')}</select><div class="help">Their past tenancies and payments stay with them.</div></label></fieldset>`}
+        <label class="field mt-s" id="returning-field" hidden><span class="label">Who is coming back?</span><select class="input" name="returning" disabled>${pastTenants().map((x) => `<option value="${esc(x.id)}">${esc(x.name)} · left ${fmtDate(parse(x.ended))}</option>`).join('')}</select><div class="help">Their past tenancies and payments stay with them.</div></label></fieldset>`}
         <label class="field" ${editing ? 'hidden' : ''}><span class="label">Where will they live?</span><select class="input" name="unit" required data-input="tenantUnit" ${editing ? 'disabled' : ''}>
           ${units.length ? groups.map((g) => `<optgroup label="${esc(g.label)}">${g.opts.map((o) => `<option value="${esc(o.value)}" ${o.value === sel ? 'selected' : ''}>${esc(o.text)}</option>`).join('')}</optgroup>`).join('') : '<option value="">Nothing empty — add a house or room first</option>'}
         </select><div class="help" id="place-help">${String(sel).startsWith('h:') ? placeHelp(sel, t) : ''}</div></label>
@@ -2625,8 +2766,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="banner" id="term-note" style="margin:0 0 14px" ${placeUnit(sel) && placeUnit(sel).period === 'term' ? '' : 'hidden'}>${icon('info', 'sm')}<span>This bed is paid per term (January, May and September), so it doesn't need a payment period.</span></div>
         <div class="btn-row">
           <label class="field" style="flex:1"><span class="label">Deposit</span><div class="input-group"><span class="prefix">K</span><input class="input" name="deposit" type="number" inputmode="decimal" min="0" value="${editing ? t.deposit || 0 : 0}"></div></label>
-          <label class="field" style="flex:1"><span class="label">Reminder language</span><select class="input" name="lang">${Object.entries(LH.LANGS).map(([k, v]) => `<option value="${k}" ${editing && t.lang === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         </div>
+        <fieldset class="field"><legend class="label">When to remind them about rent</legend>
+          <div class="seg"><label><input type="radio" name="remindMode" value="usual" ${t && t.remind ? '' : 'checked'} data-input="remindMode"><span>Usual days</span></label><label><input type="radio" name="remindMode" value="own" ${t && t.remind ? 'checked' : ''} data-input="remindMode"><span>Choose days</span></label></div>
+          <div class="help" id="remind-usual" ${t && t.remind ? 'hidden' : ''}>${esc(LH.remindWords(reminderSettings()))}.</div>
+          <div id="remind-own" class="mt-s" ${t && t.remind ? '' : 'hidden'}>${remindBoxes(LH.remindFor(reminderSettings(), t))}</div>
+        </fieldset>
         <button class="btn primary block lg" type="submit" ${units.length ? '' : 'disabled'}>${editing ? 'Save changes' : 'Add tenant'}</button>
       </form>`);
   }
@@ -2641,11 +2786,11 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   const unb64u = (s) => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/'))));
   const isLinked = (t) => !!t.linked || !t.invite; // tenants from before invites existed count as linked
   function inviteData(t) {
-    if (!t.invite) { t.invite = { code: Math.random().toString(36).slice(2, 8).toUpperCase(), at: iso(T()) }; save(); }
+    if (!t.invite) { t.invite = { code: LH.uid('').slice(-8).toUpperCase(), at: iso(T()) }; save(); }
     const u = unitOf(t), p = propOf(u), L0 = state.landlord;
     return {
       c: t.invite.code,
-      t: { id: t.id, name: t.name, phone: t.phone, unitId: t.unitId, since: t.since, dueDay: t.dueDay, every: t.every || 1, deposit: t.deposit || 0, lang: t.lang },
+      t: { id: t.id, name: t.name, phone: t.phone, unitId: t.unitId, since: t.since, dueDay: t.dueDay, every: t.every || 1, deposit: t.deposit || 0 },
       u: { id: u.id, label: u.label, rent: u.rent, period: u.period, service: u.service || 0, serviceName: u.serviceName || '', propertyId: u.propertyId, rates: (u.rates || []).slice(-24) },
       p: { id: p.id, name: p.name, area: p.area, kind: p.kind },
       l: { name: L0.name, phone: L0.phone, business: L0.business || '' },
@@ -2689,8 +2834,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="invite-msg">${esc(msg).replace(esc(link), `<a href="${esc(link)}" class="invite-url" id="invite-link" target="_blank" rel="noopener">${esc(link)}</a>`)}</div></div>
       ${/^(localhost|127\.|\[::1\])/.test(location.hostname) ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>This link starts with <strong>localhost</strong>, which only works on this computer. Open Landlord Hub from your phone's address (for example 192.168.1.177:5173) and send the invite from there.</span></div>` : ''}
       <div class="stack">
-        <a class="btn primary block lg" href="${LH.waLink(t.phone, msg)}" target="_blank" rel="noopener" data-action="inviteSent" data-id="${t.id}">${icon('chat')}Send by WhatsApp</a>
-        <a class="btn block" href="sms:+${LH.intl(t.phone)}?body=${encodeURIComponent(msg)}" data-action="inviteSent" data-id="${t.id}">${icon('sms')}Send by SMS</a>
+        <a class="btn primary block lg" href="${LH.waLink(t.phone, msg)}" target="_blank" rel="noopener" data-action="inviteSent" data-id="${esc(t.id)}">${icon('chat')}Send by WhatsApp</a>
+        <a class="btn block" href="sms:+${LH.intl(t.phone)}?body=${encodeURIComponent(msg)}" data-action="inviteSent" data-id="${esc(t.id)}">${icon('sms')}Send by SMS</a>
         <button class="btn block" type="button" data-action="copyInvite" data-msg="${esc(msg)}">${icon('copy')}Copy message</button>
       </div>
       <p class="small faint mt">The link only works for ${LH.prettyPhone(t.phone)}. You can send it again from ${esc(first(t.name))}'s page at any time.</p>`);
@@ -2723,7 +2868,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const a = acct(t), u = unitOf(t), pr = propOf(u), tn = LH.currentTenancy(state, t), L0 = state.landlord;
     const data = { lid: session.uid, tenantId: t.id, tenancyId: (tn && tn.id) || '', propertyId: u.propertyId, first: first(t.name),
       place: `${u.label}, ${pr.name}`, to: L0.business || L0.name, names: landlordNames(), phone: LH.prettyPhone(payTo(L0)),
-      owed: Math.max(a.balance, a.per), due: iso(a.dueDate), at: iso(T()) };
+      owed: a.nextAmount || a.per, due: iso(a.dueDate), at: iso(T()) };
     // Only sent again when something on it changed (amount owed, due date, names).
     const key = JSON.stringify(data);
     if (payLinkSent[t.payCode] !== key) { payLinkSent[t.payCode] = key; window.LHSync.setPayLink(t.payCode, data); }
@@ -2807,13 +2952,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const m = sms ? LH.readMoneyText(sms) : null;
     if (m && m.kind === 'received') return fail('That message is about money received. Paste the one about the money you sent.');
     const read = m && m.kind === 'sent' ? m : null;
-    const amount = Number(String(f.get('amount') || '').replace(/[^\d.]/g, '')) || (read && read.amount) || 0;
+    const amount = Math.round((Number(String(f.get('amount') || '').replace(/[^\d.]/g, '')) || (read && read.amount) || 0) * 100) / 100;
     const when = String(f.get('when') || '').replace('T', ' ').slice(0, 16) || (read && read.time) || '';
     const net = f.get('net') || (read && read.net) || '';
     const ref = (String(f.get('ref') || '').trim() || (read && read.ref) || '').toUpperCase().slice(0, 60);
     const fromPhone = LH.cleanPhone(f.get('from') || '');
     if (!amount || amount <= 0 || amount >= 1e8) { form.querySelector('#pay-manual').open = true; return fail(sms ? "We couldn't find the amount in that message. Fill it in under <strong>Can't paste it?</strong>" : 'Paste the message you got, or fill in the amount you paid.'); }
     if (!sms && !when) { form.querySelector('#pay-manual').open = true; return fail('Say when you paid, so it can be found.'); }
+    if (when && new Date(when.replace(' ', 'T')).getTime() > Date.now() + 10 * 6e4) { form.querySelector('#pay-manual').open = true; return fail("That time hasn't come yet. Say when you paid."); }
     if (fromPhone && !/^0\d{9}$/.test(fromPhone)) return fail('That phone number doesn\'t look right. It should be 10 digits, like 0971234567.');
     const done = (() => { try { return JSON.parse(localStorage.getItem(PAYSENT + code)) || []; } catch (e) { return []; } })();
     if (ref && done.includes(ref)) return fail('You already sent this payment. It is waiting for your landlord to confirm.');
@@ -2871,7 +3017,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return LH.findTenantSms({ amounts: [p.amount, p.per], phones: [t.phone, ...(t.lines || [])].filter(Boolean), names: [t.name, t.momoName].filter(Boolean),
       skip: (g) => alreadySms(g) || other(tenantByLine(g.phone && LH.cleanPhone(g.phone))) || (!g.phone && other(tenantByName(g.name))) }, all, 3);
   }
-  const alreadySms = (g) => !!g.ref && state.payments.some((x) => x.status === 'confirmed' && [x.ref, x.smsTxn].some((r) => r && r.toUpperCase() === g.ref.toUpperCase()));
+  const alreadySms = (g) => state.payments.some((x) => x.status === 'confirmed' && refTaken(x, g.ref));
   function recordFoundSms(tid, m) {
     if (alreadySms(m.got)) return toast('This message is already recorded');
     const t = byId(state.tenants, tid), g = m.got;
@@ -2997,7 +3143,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <div id="pay-check" aria-live="polite"></div>
       ${p.sms ? `<details class="mt"><summary class="small">The message ${esc(who)} sent</summary><div class="prose small card pad mt-s" style="background:var(--surface-2)">${esc(p.sms)}</div></details>` : ''}
       ${p.note ? `<div class="small muted mt-s">${esc(who)} wrote: “${esc(p.note)}”</div>` : ''}
-      <div class="btn-row mt"><button class="btn primary" data-action="confirmPending" data-id="${p.id}">${icon('check', 'sm')}Confirm</button><button class="btn" data-action="rejectPending" data-id="${p.id}">Not received</button></div>`);
+      <div class="btn-row mt"><button class="btn primary" data-action="confirmPending" data-id="${esc(p.id)}">${icon('check', 'sm')}Confirm</button><button class="btn" data-action="rejectPending" data-id="${esc(p.id)}">Not received</button></div>`);
   }
   function payCheckHTML(p, text) {
     if (!text.trim()) return '';
@@ -3042,7 +3188,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     if (phone.length !== 10 || rent == null || dueDay == null) return null;
     return {
       c: String(d.c || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12),
-      t: { id: t.id, name: text(t.name) || 'Tenant', phone, unitId: u.id, since: /^\d{4}-\d{2}-\d{2}$/.test(t.since) ? t.since : iso(T()), dueDay: Math.round(dueDay), every: Math.round(num(t.every, 1, 12) || 1), deposit: num(t.deposit, 0, 10000000) || 0, lang: ['en', 'bem', 'nya'].includes(t.lang) ? t.lang : 'en' },
+      t: { id: t.id, name: text(t.name) || 'Tenant', phone, unitId: u.id, since: /^\d{4}-\d{2}-\d{2}$/.test(t.since) ? t.since : iso(T()), dueDay: Math.round(dueDay), every: Math.round(num(t.every, 1, 12) || 1), deposit: num(t.deposit, 0, 10000000) || 0 },
       u: { id: u.id, label: text(u.label) || 'Home', rent, period: u.period === 'term' ? 'term' : 'month', service: num(u.service, 0, 10000000) || 0, serviceName: text(u.serviceName), propertyId: p.id,
         rates: (Array.isArray(u.rates) ? u.rates : []).slice(-24).filter((c) => c && /^\d{4}-\d{2}-\d{2}$/.test(c.from) && num(c.rent, 0, 10000000) != null)
           .map((c) => ({ from: c.from, rent: num(c.rent, 0, 10000000), service: num(c.service, 0, 10000000) || 0 })).sort((a, b) => (a.from < b.from ? -1 : 1)) },
@@ -3081,7 +3227,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     }
     return `<div class="auth"><div class="auth-box">${brand}
       <h1>Join ${esc(first(d.l.name))} on Landlord Hub</h1>
-      <p class="lede">See your rent, pay with MTN MoMo or Airtel Money, and keep every receipt in one place.</p>
+      <p class="lede">See your rent, tell your landlord when you pay, and keep every receipt in one place.</p>
       ${card}
       <form data-form="joinPhone" class="mt">
         <label class="field"><span class="label">Confirm your phone number</span><div class="input-group"><span class="prefix">+260</span><input class="input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="96 123 4567"></div><div class="help">Use the number ${esc(first(d.l.name))} has for you, ending in ${esc(d.t.phone.slice(-3))}.</div></label>
@@ -3126,8 +3272,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     // Flats and houses: one tenancy each, so no "people per room"; rent per flat and how often they pay.
     const flats = oneEach(p), W1 = placeWord(p, 1), W2 = placeWord(p, 2);
     const n0 = have ? 1 : p.kind === 'boarding' ? 3 : p.kind === 'shops' ? 3 : 4;
-    openSheet(`${sheetHead(flats ? (have ? `Add ${W2} to ${esc(p.name)}` : `${p.kind === 'shops' ? 'Shops' : 'Flats and houses'} at ${esc(p.name)}`) : have ? `Add rooms to ${esc(p.name)}` : `Rooms at ${esc(p.name)}`)}
-      <form data-form="addRooms" autocomplete="off"><input type="hidden" name="pid" value="${pid}">
+    openSheet(`${sheetHead(flats ? (have ? `Add ${W2} to ${p.name}` : `${p.kind === 'shops' ? 'Shops' : 'Flats and houses'} at ${p.name}`) : have ? `Add rooms to ${p.name}` : `Rooms at ${p.name}`)}
+      <form data-form="addRooms" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}">
         <div id="add-fields">
         <label class="field"><span class="label">How many ${have ? 'more ' : ''}${flats ? W2 : 'rooms'}?</span>
           <div class="due-row"><input class="input due-input num" name="rooms" type="number" inputmode="numeric" min="1" max="60" value="${n0}" data-input="roomCount"><span class="due-said">${p.kind === 'shops' ? 'shops' : p.kind === 'boarding' ? 'rooms' : 'flats or houses'}</span></div></label>
@@ -3180,8 +3326,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const room = (state.rooms || []).find((r) => r.id === roomId); if (!room) return;
     const p = byId(state.properties, room.propertyId), us = unitsIn(room);
     const taken = us.filter((u) => tenantIn(u)).length, term = (us[0] || {}).period === 'term';
-    openSheet(`${sheetHead(`Edit ${esc(room.name)}`)}
-      <form data-form="editRoom" autocomplete="off"><input type="hidden" name="id" value="${room.id}">
+    openSheet(`${sheetHead(`Edit ${room.name}`)}
+      <form data-form="editRoom" autocomplete="off"><input type="hidden" name="id" value="${esc(room.id)}">
         <label class="field"><span class="label">Name of the room</span><input class="input" name="name" required value="${esc(room.name)}"></label>
         <div class="field"><label class="label" for="room-spaces">People (spaces) in this room</label>
           <div class="due-row"><input class="input due-input num" id="room-spaces" name="spaces" type="number" inputmode="numeric" min="${Math.max(1, taken)}" max="20" required value="${us.length}"><span class="due-said">${taken} ${taken === 1 ? 'person lives' : 'people live'} here now</span></div>
@@ -3189,7 +3335,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <label class="field"><span class="label">Rent per space, per ${term ? 'term' : 'month'}</span><div class="input-group"><span class="prefix">K</span><input class="input" name="rent" type="number" min="1" required value="${us[0] ? rateNow(us[0]).rent : ''}"></div><div class="help">Applies to every space in this room. To give one space its own rent, use Edit → Change rents one by one on the property.</div></label>
         <label class="field"><span class="label">If the rent changes, it starts</span>${startSelect(term)}</label>
         <button class="btn primary block lg" type="submit">Save room</button>
-        ${us.every((u) => !tenantIn(u)) && !(state.tenancies || []).some((tn) => us.some((u) => u.id === tn.unitId)) ? `<button class="btn ghost block mt-s danger" type="button" data-action="deleteRoom" data-id="${room.id}">Delete this room</button>` : ''}
+        ${us.every((u) => !tenantIn(u)) && !(state.tenancies || []).some((tn) => us.some((u) => u.id === tn.unitId)) ? `<button class="btn ghost block mt-s danger" type="button" data-action="deleteRoom" data-id="${esc(room.id)}">Delete this room</button>` : ''}
       </form>`);
   }
   // New spaces for a room (a single space is named after the room; several get "Bed 1", "Space 2"…).
@@ -3251,7 +3397,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const us = state.units.filter((u) => u.propertyId === pid && houseOf(u) === house);
     const taken = us.filter((u) => tenantIn(u)).length;
     openSheet(`${sheetHead(`Edit ${house}`)}
-      <form data-form="editHouse" autocomplete="off"><input type="hidden" name="pid" value="${pid}"><input type="hidden" name="house" value="${esc(house)}">
+      <form data-form="editHouse" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}"><input type="hidden" name="house" value="${esc(house)}">
         <label class="field"><span class="label">Name of the house</span><input class="input" name="name" required value="${esc(house)}"></label>
         <div class="field"><label class="label" for="beds">Bed spaces</label>
           <div class="due-row"><input class="input due-input num" id="beds" name="beds" type="number" inputmode="numeric" min="${Math.max(1, taken)}" max="40" required value="${us.length}"><span class="due-said">${taken} tenant${taken === 1 ? '' : 's'} live here now</span></div>
@@ -3278,8 +3424,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const p = byId(state.properties, pid); if (!p) return;
     const units = state.units.filter((u) => u.propertyId === pid);
     const term = p.kind === 'boarding';
-    openSheet(`${sheetHead(`Edit ${esc(p.name)}`)}
-      <form data-form="editProperty" autocomplete="off"><input type="hidden" name="pid" value="${pid}">
+    openSheet(`${sheetHead(`Edit ${p.name}`)}
+      <form data-form="editProperty" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}">
         <label class="field"><span class="label">Property name</span><input class="input" name="name" required value="${esc(p.name)}"></label>
         <label class="field"><span class="label">Area and town</span><input class="input" name="area" required value="${esc(p.area)}"></label>
         ${units.length ? `<fieldset class="field rent-change"><legend class="label">Rent for all ${units.length} ${unitWord(p, units.length)}</legend>
@@ -3295,7 +3441,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <label class="field mt-s"><span class="label">Service charge for all <span class="faint" style="font-weight:400">(leave empty to keep)</span></span><div class="input-group"><span class="prefix">K</span><input class="input" name="service" type="number" inputmode="decimal" min="0" placeholder="Keep as it is" data-input="rentPreview"></div></label>
           <label class="field"><span class="label">Starting from</span>${startSelect(term)}<div class="help">Earlier ${term ? 'terms' : 'months'} keep the old rent, so nobody's past balance changes.</div></label>
           <div class="rent-preview" id="rent-preview" aria-live="polite"></div>
-          <button type="button" class="link-btn" data-action="editRents" data-id="${pid}">Change rents one by one instead</button>
+          <button type="button" class="link-btn" data-action="editRents" data-id="${esc(pid)}">Change rents one by one instead</button>
         </fieldset>` : ''}
         <button class="btn primary block lg mt" type="submit">Save changes</button>
       </form>`);
@@ -3330,14 +3476,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const units = state.units.filter((u) => u.propertyId === pid);
     const term = p.kind === 'boarding';
     const from = LH.startChoices(term, T()).find((o) => !o.past) || LH.startChoices(term, T())[0];
-    openSheet(`${sheetHead(`Rents at ${esc(p.name)}`)}
-      <form data-form="editRents" autocomplete="off"><input type="hidden" name="pid" value="${pid}">
+    openSheet(`${sheetHead(`Rents at ${p.name}`)}
+      <form data-form="editRents" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}">
         <label class="field"><span class="label">New rents start</span>${startSelect(term)}<div class="help">Earlier ${term ? 'terms' : 'months'} keep the old rent.</div></label>
         <div class="unit-edit-head"><span>Name</span><span>Rent / ${term ? 'term' : 'month'}</span><span>Service</span></div>
         <div class="unit-edit-list">${units.map((u) => { const r = LH.rateAt(u, from.value); const t = tenantIn(u); return `<div class="unit-edit">
-          <label><span class="sr">Name</span><input class="input" name="label_${u.id}" value="${esc(u.label)}" required>${t ? `<span class="unit-who">${esc(t.name)}</span>` : '<span class="unit-who">Empty</span>'}</label>
-          <label><span class="sr">Rent for ${esc(u.label)}</span><input class="input num" name="rent_${u.id}" type="number" inputmode="decimal" min="1" value="${r.rent}" required></label>
-          <label><span class="sr">Service charge for ${esc(u.label)}</span><input class="input num" name="svc_${u.id}" type="number" inputmode="decimal" min="0" value="${r.service}"></label>
+          <label><span class="sr">Name</span><input class="input" name="label_${esc(u.id)}" value="${esc(u.label)}" required>${t ? `<span class="unit-who">${esc(t.name)}</span>` : '<span class="unit-who">Empty</span>'}</label>
+          <label><span class="sr">Rent for ${esc(u.label)}</span><input class="input num" name="rent_${esc(u.id)}" type="number" inputmode="decimal" min="1" value="${r.rent}" required></label>
+          <label><span class="sr">Service charge for ${esc(u.label)}</span><input class="input num" name="svc_${esc(u.id)}" type="number" inputmode="decimal" min="0" value="${r.service}"></label>
         </div>`; }).join('')}</div>
         <button class="btn primary block lg mt" type="submit">Save rents</button>
       </form>`);
@@ -3352,7 +3498,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     openSheet(`${sheetHead('Rent updated')}
       <p class="muted">${raised.length} tenant${raised.length === 1 ? '' : 's'} will pay more from ${fmtDate(parse(from))}. Let ${raised.length === 1 ? 'them' : 'them'} know with a notice?</p>
       <div class="list mt">${raised.slice(0, 6).map((c) => `<div class="row static"><span class="avatar">${initials(tenantIn(c.u).name)}</span><div class="grow"><div class="title">${esc(tenantIn(c.u).name)}</div><div class="meta">${esc(c.u.label)} · ${money(c.cur.rent)} → <strong>${money(c.rent)}</strong></div></div></div>`).join('')}${raised.length > 6 ? `<div class="small muted" style="padding:8px 14px">and ${raised.length - 6} more</div>` : ''}</div>
-      <button class="btn primary block lg mt" data-action="rentNotice" data-ids="${ids.join(',')}" data-from="${from}" data-old="${same ? raised[0].cur.rent : ''}" data-new="${same ? raised[0].rent : ''}">${icon('send', 'sm')}Write a rent change notice</button>
+      <button class="btn primary block lg mt" data-action="rentNotice" data-ids="${esc(ids.join(','))}" data-from="${from}" data-old="${same ? raised[0].cur.rent : ''}" data-new="${same ? raised[0].rent : ''}">${icon('send', 'sm')}Write a rent change notice</button>
       <button class="btn ghost block mt-s" data-action="closeSheet">Not now</button>`);
   }
 
@@ -3363,7 +3509,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       const anyUnit = state.units.find((u) => u.propertyId === pid);
       const rent = anyUnit ? rateNow(anyUnit).rent : '';
       return openSheet(`${sheetHead(`Add bed spaces to ${p.name}`)}
-        <form data-form="addBeds" autocomplete="off"><input type="hidden" name="pid" value="${pid}">
+        <form data-form="addBeds" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}">
           <label class="field"><span class="label">Which house?</span><select class="input" name="house" data-input="pickHouse">
             ${houses.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join('')}<option value="__new">A new house…</option></select></label>
           <label class="field" id="new-house" ${houses.length ? 'hidden' : ''}><span class="label">Name of the new house</span><input class="input" name="newHouse" placeholder="e.g. House ${houses.length + 1}" value="House ${houses.length + 1}"></label>
@@ -3376,8 +3522,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     }
     const shop = p.kind === 'shops';
     const next = state.units.filter((u) => u.propertyId === pid).length + 1;
-    openSheet(`${sheetHead(shop ? `Add a shop to ${esc(p.name)}` : `Add a house or flat to ${esc(p.name)}`)}
-      <form data-form="addUnit" autocomplete="off"><input type="hidden" name="pid" value="${pid}">
+    openSheet(`${sheetHead(shop ? `Add a shop to ${p.name}` : `Add a house or flat to ${p.name}`)}
+      <form data-form="addUnit" autocomplete="off"><input type="hidden" name="pid" value="${esc(pid)}">
         <label class="field"><span class="label">Name or number</span><input class="input" name="label" required placeholder="${shop ? `e.g. Shop ${next}` : 'e.g. Flat 7 or House 3'}" autofocus></label>
         <div class="btn-row">
           <label class="field" style="flex:1"><span class="label">Rent</span><div class="input-group"><span class="prefix">K</span><input class="input" name="rent" type="number" min="1" required></div></label>
@@ -3393,8 +3539,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <form data-form="inviteCaretaker" autocomplete="off">
         <label class="field"><span class="label">Name</span><input class="input" name="name" required autofocus></label>
         <label class="field"><span class="label">Phone number</span><div class="input-group"><span class="prefix">+260</span><input class="input" name="phone" type="tel" inputmode="tel" required placeholder="97 123 4567"></div></label>
-        <div class="field"><span class="label">Properties they look after</span><div class="stack">${liveProps().map((p) => `<label class="check"><input type="checkbox" name="props" value="${p.id}"><span>${esc(p.name)}</span></label>`).join('')}</div></div>
-        <button class="btn primary block lg" type="submit">Send invite</button>
+        <div class="field"><span class="label">Properties they look after</span><div class="stack">${liveProps().map((p) => `<label class="check"><input type="checkbox" name="props" value="${esc(p.id)}"><span>${esc(p.name)}</span></label>`).join('')}</div></div>
+        <button class="btn primary block lg" type="submit">Add caretaker</button>
       </form>`);
   }
 
@@ -3434,7 +3580,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <span class="tile">${icon('wallet')}</span><div class="grow"><div style="font-weight:600">${LH.wallet(net)}</div><div class="small muted">${LH.prettyPhone(t.phone)}</div></div><span class="net ${net}">${net}</span>
         </div>
         <dl class="kv mt"><dt>Fee</dt><dd>K0</dd></dl>
-        <button class="btn primary block lg mt" type="submit">Send payment request</button>
+        <div class="banner warn">${icon('info', 'sm')}<span><strong>Demo only.</strong> No money moves and no request is sent to your phone.</span></div>
+        <button class="btn primary block lg mt" type="submit">Try a demo payment</button>
         <button class="btn ghost block mt-s" type="button" data-action="manualPay">I paid ${esc(first(state.landlord.name))} another way</button>
       </form>`);
   }
@@ -3445,9 +3592,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <form data-form="manualPay">
         <label class="field"><span class="label">Amount you sent</span><div class="input-group"><span class="prefix">K</span><input class="input big" name="amount" type="number" inputmode="decimal" min="1" step="0.01" value="${amt || ''}" required></div></label>
         <div class="field"><span class="label">How</span><div class="seg">${['Zamtel Kwacha', 'MTN MoMo', 'Airtel Money', 'Cash', 'Bank transfer'].map((m) => `<label><input type="radio" name="method" value="${m}" ${(net === 'Zamtel' ? m === 'Zamtel Kwacha' : m === 'Cash') ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div></div>
-        <label class="field"><span class="label">Transaction reference <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="ref" placeholder="From your confirmation SMS"></label>
-        <label class="field"><span class="label">Proof of payment <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" type="file" name="proof" accept="image/*" style="padding:10px"></label>
-        <label class="field"><span class="label">Note <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="note" placeholder="e.g. Balance on Friday"></label>
+        <label class="field"><span class="label">Transaction reference <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="ref" maxlength="60" placeholder="From your confirmation SMS"></label>
+        <label class="field"><span class="label">Note <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="note" maxlength="300" placeholder="e.g. Balance on Friday"></label>
         <button class="btn primary block lg" type="submit">Send to ${esc(first(state.landlord.name))} to confirm</button>
       </form>`;
     sheetRoot.classList.contains('open') ? setSheet(html) : openSheet(html);
@@ -3459,8 +3605,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     openSheet(`${sheetHead('View the app as…')}
       <div class="list">
         <button class="row" data-action="asRole" data-role="landlord"><span class="avatar">${initials(state.landlord.name)}</span><div class="grow"><div class="title">${esc(state.landlord.name)}</div><div class="meta">Landlord — everything</div></div>${session && session.role === 'landlord' ? '<span class="pill accent">Current</span>' : icon('chev', 'chev')}</button>
-        ${ten ? `<button class="row" data-action="asRole" data-role="tenant" data-id="${ten.id}"><span class="avatar">${initials(ten.name)}</span><div class="grow"><div class="title">${esc(ten.name)}</div><div class="meta">Tenant — ${esc(where(ten))}</div></div>${session && session.role === 'tenant' ? '<span class="pill accent">Current</span>' : icon('chev', 'chev')}</button>` : ''}
-        ${care ? `<button class="row" data-action="asRole" data-role="caretaker" data-id="${care.id}"><span class="avatar">${initials(care.name)}</span><div class="grow"><div class="title">${esc(care.name)}</div><div class="meta">Caretaker — records cash</div></div>${session && session.role === 'caretaker' ? '<span class="pill accent">Current</span>' : icon('chev', 'chev')}</button>` : ''}
+        ${ten ? `<button class="row" data-action="asRole" data-role="tenant" data-id="${esc(ten.id)}"><span class="avatar">${initials(ten.name)}</span><div class="grow"><div class="title">${esc(ten.name)}</div><div class="meta">Tenant — ${esc(where(ten))}</div></div>${session && session.role === 'tenant' ? '<span class="pill accent">Current</span>' : icon('chev', 'chev')}</button>` : ''}
+        ${care ? `<button class="row" data-action="asRole" data-role="caretaker" data-id="${esc(care.id)}"><span class="avatar">${initials(care.name)}</span><div class="grow"><div class="title">${esc(care.name)}</div><div class="meta">Caretaker — records cash</div></div>${session && session.role === 'caretaker' ? '<span class="pill accent">Current</span>' : icon('chev', 'chev')}</button>` : ''}
       </div>`);
   }
 
@@ -3512,18 +3658,18 @@ We never sell your data or use it for adverts.</div>
     }
     if (s.step === 'pin') {
       return `<div class="auth"><div class="auth-box">${brand}
-        <h1>Set a PIN for this phone</h1><p class="lede">Next time, open the app with your PIN or fingerprint. No code needed.</p>
+        <h1>Set a PIN for this phone</h1><p class="lede">The app asks for it each time it opens, so nobody else using this phone can see your records.</p>
         <form data-form="pin">
-          <label class="field"><span class="sr">4-digit PIN</span><input class="input otp" name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autofocus placeholder="••••"></label>
+          ${pinFields()}
           <button class="btn primary block lg" type="submit">Save PIN</button>
-          <button class="btn ghost block mt-s" type="button" data-action="skipPin">Use fingerprint instead</button>
+          <button class="btn ghost block mt-s" type="button" data-action="skipPin">Not now</button>
         </form></div></div>`;
     }
     return `<div class="auth"><div class="auth-box">${brand}
       ${/[?&]invited=1/.test(location.search)
         ? `<h1>Welcome</h1><p class="lede">Your landlord has added you to Landlord Hub. Sign in with the phone number they have for you to see your rent, receipts and notices.</p>`
         : `<h1>Rent, sorted.</h1>
-      <p class="lede">Track every house, tenant and kwacha. Tenants pay with MTN MoMo or Airtel Money and get a receipt straight away.</p>`}
+      <p class="lede">Track every house, tenant and kwacha, with a receipt for every payment.</p>`}
       <form data-form="phone">
         <label class="field"><span class="label">Your phone number</span><div class="input-group"><span class="prefix">+260</span><input class="input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="96 123 4567" value="${esc(s.phone ? LH.cleanPhone(s.phone).slice(1) : '')}"></div></label>
         <button class="btn primary block lg" type="submit"${s.busy ? ' disabled' : ''}>${s.busy ? '<span class="spin" aria-hidden="true"></span>Sending your code…' : 'Send me a code'}</button>
@@ -3619,56 +3765,46 @@ We never sell your data or use it for adverts.</div>
       const units = state.units.filter((u) => u.propertyId === p.id);
       const living = units.map(tenantIn).filter(Boolean);
       if (living.length) {
-        return openSheet(`${sheetHead(`Can't delete ${esc(p.name)} yet`)}
-          <p class="muted">${living.length} tenant${living.length === 1 ? ' still rents' : 's still rent'} here. End their tenancy or move them to another place first, so their rent records stay correct.</p>
+        return openSheet(`${sheetHead(`Can't delete ${p.name} yet`)}
+          <p class="muted">${living.length} tenant${living.length === 1 ? ' still rents' : 's still rent'} here. End their tenancy first, so their rent records stay correct.</p>
           <div class="list mt">${living.map((t) => tenantRow(t)).join('')}</div>
           <button class="btn block mt" data-action="closeSheet">OK</button>`);
       }
-      const past = state.tenants.some((t) => units.some((u) => u.id === t.unitId));
-      openSheet(`${sheetHead(`Delete ${esc(p.name)}?`)}
+      const past = [...state.tenants, ...(state.tenancies || [])].some((t) => units.some((u) => u.id === t.unitId));
+      openSheet(`${sheetHead(`Delete ${p.name}?`)}
         <p class="muted">${units.length} ${p.kind === 'boarding' ? 'bed space' : p.kind === 'shops' ? 'shop' : 'house or flat'}${units.length === 1 ? '' : 's'} will be removed from your properties.${past ? ' Rent records of past tenants are kept, so your reports and ZRA totals don’t change.' : ''}</p>
-        <div class="btn-row mt"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn danger" data-action="confirmDeleteProperty" data-id="${p.id}">Delete</button></div>`);
+        <div class="btn-row mt"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn danger" data-action="confirmDeleteProperty" data-id="${esc(p.id)}">Delete</button></div>`);
     },
     confirmDeleteProperty: (d) => {
       const p = byId(state.properties, d.id); if (!p) return;
       const units = state.units.filter((u) => u.propertyId === p.id);
       if (units.some((u) => tenantIn(u))) return toast('Someone still rents here. End their tenancy first.');
       // Keep a copy so Undo can put everything back exactly as it was.
-      const before = JSON.stringify({ properties: state.properties, units: state.units, caretakers: state.caretakers });
-      const past = state.tenants.some((t) => units.some((u) => u.id === t.unitId));
+      const before = JSON.stringify({ properties: state.properties, units: state.units, rooms: state.rooms || [], caretakers: state.caretakers });
+      const past = [...state.tenants, ...(state.tenancies || [])].some((t) => units.some((u) => u.id === t.unitId));
       if (past) p.deleted = iso(T());
       else {
         state.properties = state.properties.filter((x) => x.id !== p.id);
         state.units = state.units.filter((u) => u.propertyId !== p.id);
+        state.rooms = (state.rooms || []).filter((x) => x.propertyId !== p.id);
       }
       state.caretakers.forEach((c) => { c.propertyIds = c.propertyIds.filter((id) => id !== p.id); });
       log(`Deleted ${p.name}`);
       save(); closeSheet(); go('properties');
       toast(`${p.name} deleted`, () => {
         const b = JSON.parse(before);
-        state.properties = b.properties; state.units = b.units; state.caretakers = b.caretakers;
+        state.properties = b.properties; state.units = b.units; state.rooms = b.rooms; state.caretakers = b.caretakers;
         log(`Undid deleting ${p.name}`);
         save(); render(); toast(`${p.name} is back`);
       });
     },
     addTenant: (d) => { if (session.role !== 'landlord') return addTenantSheet(d.unit); const u = d.unit && byId(state.units, d.unit); startHelper('tenant', u && !tenantIn(u) ? { property: u.propertyId, space: u.id } : {}); },
-    moveTenant: (d) => moveSheet(d.id),
     bringBack: (d) => {
       const t = byId(state.tenants, d.id); if (!t) return;
       tenantFormSheet(null, null);
       const f = sheetRoot.querySelector('form[data-form="addTenant"]'); if (!f) return;
       const r = f.querySelector('input[name=who][value=returning]'); r.checked = true; inputs.whoMoves(r);
       f.returning.value = t.id;
-    },
-    confirmMove: (d) => {
-      const t = byId(state.tenants, d.id), sel = sheetRoot.querySelector('[name=moveTo]');
-      const unitId = sel && resolvePlace(sel.value, t);
-      if (!t || !unitId) return toast('Choose where they are moving to');
-      const from = unitOf(t).label, tn = LH.moveTenancy(state, t, unitId, T());
-      if (!tn) return toast("Couldn't move them. Choose a different space.");
-      log(`Moved ${t.name} from ${from} to ${unitOf(t).label}`);
-      save(); closeSheet(); render();
-      toast(`Moved to ${unitOf(t).label}. New rent from ${fmtDay(parse(tn.chargeFrom || tn.moveIn))}.`);
     },
     addProperty: () => (session.role === 'landlord' ? startHelper('property') : addPropertySheet()),
     addUnit: (d) => addUnitSheet(d.id),
@@ -3691,15 +3827,16 @@ We never sell your data or use it for adverts.</div>
       syncPicks(form);
     },
     viewNotice: (d) => {
-      const n = byId(state.notices, d.id);
+      const n = byId(state.notices, d.id); if (!n) return;
       const tenantSide = session.role === 'tenant';
       const replies = messages().filter((m) => m.about === n.id && (!tenantSide || m.tenantId === session.id)).sort((a, b) => a.at - b.at);
       const fromTenants = replies.filter((m) => m.from === 'tenant').length;
       const repliesHTML = replies.length && session.role !== 'caretaker'
         ? `<div class="section-head" style="margin-top:20px"><h2>${tenantSide ? 'Your replies' : `Replies (${fromTenants})`}</h2></div><div class="thread">${replies.map((m) => bubble(m, tenantSide ? 'tenant' : 'landlord', !tenantSide)).join('')}</div>`
         : '';
-      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${linkText(n.body)}</div>${repliesHTML}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${n.id}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : ''}`);
+      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${linkText(n.body)}</div>${repliesHTML}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${esc(n.id)}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : session.role === 'landlord' ? `<button class="btn block mt" data-action="noticeSend" data-id="${esc(n.id)}">${icon('send', 'sm')}Send by WhatsApp or SMS</button>` : ''}`);
     },
+    noticeSend: (d) => noticeSendSheet(d.id),
     payCheck: (d) => payCheckSheet(d.id),
     smsAllow: async (d) => { await window.LHNative.inbox.allow().catch(() => {}); smsFind(d.id, true); },
     smsRetry: (d) => smsFind(d.id),
@@ -3716,31 +3853,42 @@ We never sell your data or use it for adverts.</div>
         p = told;
       }
       if (p.status !== 'pending') return;
+      if (alreadySms(m.got)) return toast('This message was already used for another payment');
       // Only the ID and the time are kept with the payment; the message itself stays on this phone.
       p.verified = 'sms'; p.smsTxn = m.got.ref || ''; p.smsDate = m.got.time || '';
       if (!p.ref) p.ref = p.smsTxn;
-      actions.confirmPending({ id: p.id });
+      actions.confirmPending({ id: p.id, sure: '1' });
     },
     retryPay: (d) => { delete payPages[d.code]; render(); },
     payAnother: (d) => { if (payPages[d.code]) payPages[d.code].sent = null; render(); window.scrollTo(0, 0); },
     confirmPending: (d) => {
       const p = byId(state.payments, d.id);
+      if (!p || p.status !== 'pending' || session.role !== 'landlord') return; // a second tap never makes a second receipt
+      const name = tenantName(p.tenantId), used = p.ref && state.payments.find((x) => x.status === 'confirmed' && refTaken(x, p.ref));
+      const twin = used || (!d.sure && state.payments.find((x) => x.status === 'confirmed' && nearSame(x, p, 3)));
+      if (twin) {
+        return openSheet(`${sheetHead(used ? 'Already recorded' : 'Is this the same payment?')}
+          <p class="muted">${used ? `Transaction ID <strong>${esc(p.ref)}</strong> was already used for ${money(twin.amount)} from ${esc(tenantName(twin.tenantId))} on ${fmtDate(parse(twin.date))}. One transaction can only be counted once.` : `You already have ${money(twin.amount)} from ${esc(name)} on ${fmtDate(parse(twin.date))}${twin.ref ? ` (${esc(twin.ref)})` : ''}. If this is the same money, remove this one so it isn't counted twice.`}</p>
+          <button class="btn primary block lg mt" data-action="rejectPending" data-same="1" data-id="${esc(p.id)}">${used ? 'Remove this report' : 'Same payment: remove this one'}</button>
+          ${used ? '<button class="btn block mt-s" data-action="closeSheet">Cancel</button>' : `<button class="btn block mt-s" data-action="confirmPending" data-sure="1" data-id="${esc(p.id)}">A different payment: confirm it</button>`}`);
+      }
       p.status = 'confirmed'; p.receipt = nextReceipt(p.date); p.at = Date.now();
-      log(`Confirmed ${money(p.amount)} from ${byId(state.tenants, p.tenantId).name}`);
-      save(); openSheet(''); paidSheet(p, `${byId(state.tenants, p.tenantId).name} · receipt sent`);
+      log(`Confirmed ${money(p.amount)} from ${name}`);
+      save(); openSheet(''); paidSheet(p, `${name} · receipt ready`);
     },
     rejectPending: (d) => {
-      const p = byId(state.payments, d.id); p.status = 'rejected';
-      const t = byId(state.tenants, p.tenantId);
-      log(`Marked ${money(p.amount)} from ${t.name} as not received`);
+      const p = byId(state.payments, d.id); if (!p || p.status !== 'pending' || session.role !== 'landlord') return;
+      p.status = 'rejected';
+      const t = byId(state.tenants, p.tenantId) || { name: 'The tenant' };
+      log(d.same ? `Removed a repeated report of ${money(p.amount)} from ${t.name}` : `Marked ${money(p.amount)} from ${t.name} as not received`);
       if (sheetRoot.classList.contains('open')) closeSheet();
-      save(); render(); toast(p.by === 'link' ? `Marked as not received. Let ${first(t.name)} know.` : `${first(t.name)} will be asked to check the payment`);
+      save(); render(); toast(d.same ? 'Removed. The payment is counted once.' : `Marked as not received. Let ${first(t.name)} know.`);
     },
     requestStatus: (d) => {
-      const r = byId(state.requests, d.id);
+      const r = byId(state.requests, d.id); if (!r) return;
       openSheet(`${sheetHead('Update repair')}<div class="prose small" style="margin-bottom:14px">${esc(r.text)}</div>
-        <div class="list">${[['open', 'New'], ['progress', 'In progress'], ['done', 'Done']].map(([k, l]) => `<button class="row" data-action="setRequest" data-id="${r.id}" data-s="${k}"><div class="grow"><div class="title">${l}</div></div>${r.status === k ? `<span style="color:var(--accent)">${icon('check')}</span>` : ''}</button>`).join('')}</div>
-        <div class="small faint mt">${esc(byId(state.tenants, r.tenantId).name)} is told when the status changes.</div>`);
+        <div class="list">${[['open', 'New'], ['progress', 'In progress'], ['done', 'Done']].map(([k, l]) => `<button class="row" data-action="setRequest" data-id="${esc(r.id)}" data-s="${k}"><div class="grow"><div class="title">${l}</div></div>${r.status === k ? `<span style="color:var(--accent)">${icon('check')}</span>` : ''}</button>`).join('')}</div>
+        <div class="small faint mt">${esc(tenantName(r.tenantId))} sees the new status in the app.</div>`);
     },
     setRequest: (d) => {
       const r = byId(state.requests, d.id); r.status = d.s;
@@ -3752,7 +3900,7 @@ We never sell your data or use it for adverts.</div>
       openSheet(`${sheetHead(`End ${first(t.name)}'s tenancy?`)}
         <p class="muted" style="margin-bottom:14px">${esc(unitOf(t).label)} will show as vacant. Their payment history and receipts are kept.</p>
         ${a.balance > 0 ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>${esc(first(t.name))} still owes ${money(a.balance)}. Deposit held: ${money(t.deposit || 0)}.</span></div>` : ''}
-        <div class="btn-row"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn primary" data-action="confirmEnd" data-id="${t.id}">End tenancy</button></div>`);
+        <div class="btn-row"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn primary" data-action="confirmEnd" data-id="${esc(t.id)}">End tenancy</button></div>`);
     },
     confirmEnd: (d) => {
       const t = byId(state.tenants, d.id);
@@ -3760,7 +3908,19 @@ We never sell your data or use it for adverts.</div>
       log(`Ended tenancy for ${t.name} (${unitOf(t).label})`);
       save(); closeSheet(); go('tenants'); toast(`${unitOf(t).label} is now vacant`);
     },
-    toggleReminder: (d, el) => { reminderSettings()[d.k] = el.checked; save(); scheduleRentNotes(true); toast(el.checked ? 'Reminder turned on' : 'Reminder turned off'); },
+    toggleMyReminder: (d, el) => { const on = myRemind(); if (!(d.k in on)) return; on[d.k] = el.checked; lsSet(MY_REMIND + session.id, JSON.stringify(on)); scheduleRentNotes(true); render(); toast('Saved on this phone'); },
+    myReminderReset: () => { lsSet(MY_REMIND + session.id, null); scheduleRentNotes(true); render(); toast('Back to the usual days'); },
+    tenantNotesOn: async () => {
+      const N = window.LHNative && window.LHNative.notify; if (!N) return;
+      let st = await N.status().catch(() => 'denied');
+      if (st !== 'granted') st = await N.allow().catch(() => 'denied');
+      noteAllowed = st === 'granted';
+      if (!noteAllowed) return toast('Notifications are blocked. Allow them for Landlord Hub in your phone settings, then try again.');
+      lsSet(TEN_NOTES, '1'); scheduleRentNotes(true); render(); toast("On. Your phone will remind you before rent is due.");
+    },
+    tenantNotesOff: () => { lsSet(TEN_NOTES, '0'); scheduleRentNotes(true); render(); toast('Rent reminders are off on this phone'); },
+    remindDue: () => remindSheet(remindersDue()),
+    toggleReminder: (d, el) => { reminderSettings()[d.k] = el.checked; save(); scheduleRentNotes(true); render(); toast(el.checked ? 'Reminder turned on' : 'Reminder turned off'); },
     rentNotesOn: () => turnOnRentNotes(),
     helper: (d) => startHelper(d.flow),
     hubbot: () => hubbotSheet(),
@@ -3777,12 +3937,14 @@ We never sell your data or use it for adverts.</div>
     rentNotesOff: () => { lsSet(RENT_NOTES, null); scheduleRentNotes(true); render(); toast('Rent reminders are off on this phone'); },
     exportCsv: () => {
       const y = String(T().getFullYear());
+      // Text that a spreadsheet would run as a formula gets a ' in front, so it stays plain text.
+      const cell = (c) => `"${(typeof c === 'string' && /^[=+\-@\t\r]/.test(c) ? "'" + c : String(c ?? '')).replace(/"/g, '""')}"`;
       const rows = [['Receipt', 'Date', 'Tenant', 'House or room', 'Property', 'Amount (K)', 'Method', 'Reference', 'Recorded by']];
       state.payments.filter((p) => p.status === 'confirmed' && p.date.startsWith(y)).sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((p) => {
-        const t = byId(state.tenants, p.tenantId), u = unitOf(t);
-        rows.push([p.receipt, p.date, t.name, u.label, propOf(u).name, p.amount, p.method, p.ref || '', p.by === 'tenant' ? 'In app' : p.byName]);
+        const u = placeOfPayment(p);
+        rows.push([p.receipt, p.date, tenantName(p.tenantId), u.label, propOf(u).name, p.amount, p.method, p.ref || '', p.by === 'tenant' ? 'In app' : p.byName || '']);
       });
-      download(`landlord-hub-payments-${y}.csv`, rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n'), 'text/csv');
+      download(`landlord-hub-payments-${y}.csv`, rows.map((r) => r.map(cell).join(',')).join('\r\n'), 'text/csv');
       toast('Payments downloaded');
     },
     exportMine: () => {
@@ -3794,13 +3956,17 @@ We never sell your data or use it for adverts.</div>
       toast('Your data has been downloaded');
     },
     deleteMe: () => {
-      openSheet(`${sheetHead('Delete your account?')}<p class="muted">In the real app this permanently erases your profile within 30 days. Rent records that the law requires us to keep are kept for that period only.</p>
-        <p class="muted mt">In this demo, it resets all sample data and logs you out.</p>
+      if (session.uid && (session.member || cloudPref().uid === session.uid)) {
+        return openSheet(`${sheetHead('Delete your account?')}<p class="muted">${session.member ? `Your rent records are kept by ${esc(first(state.landlord.name))}. Ask ${esc(first(state.landlord.name))} to remove your details. You can download a copy first, then log out to remove them from this phone.` : 'Online accounts can\'t be deleted from inside the app yet, so nothing has been removed. Download your data first. Logging out removes the records from this phone; the online copy stays.'}</p>
+          <div class="btn-row mt"><button class="btn" data-action="exportMine">Download my data</button><button class="btn" data-action="logout">Log out</button></div>`);
+      }
+      openSheet(`${sheetHead('Delete your account?')}<p class="muted">This erases every property, tenant, payment and receipt on this phone and logs you out. It can't be undone. Download your data first if you may need it.</p>
         <div class="btn-row mt"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn danger" data-action="confirmReset">Delete</button></div>`);
     },
     showPrivacy: () => privacySheet(),
     switchRole: () => switchRoleSheet(),
     asRole: (d) => {
+      if (session && session.uid) return; // the demo never opens over a signed-in account
       session = { role: d.role, id: d.role === 'landlord' ? 'L1' : d.id };
       saveSession(); closeSheet(); lastRoute = ''; location.hash = '#/home'; render();
     },
@@ -3809,9 +3975,11 @@ We never sell your data or use it for adverts.</div>
         <div class="btn-row mt"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn primary" data-action="confirmReset" data-keep="1">Reset</button></div>`);
     },
     confirmReset: (d) => {
+      if (session && session.uid && (session.member || cloudPref().uid === session.uid)) return; // never over online records
+      if (!d.keep) { clearPin(); if (session && session.uid && window.LHCloud && window.LHCloud.ready) window.LHCloud.signOut(); }
       state = LH.seed(T()); save();
       if (!d.keep) { session = null; saveSession(); ui.login = { step: 'phone', phone: '' }; }
-      closeSheet(); render(); toast('Demo data reset');
+      closeSheet(); render(); toast(d.keep ? 'Demo data reset' : 'Erased from this phone');
     },
     pickMembership: (d) => {
       const { uid, ph } = window.__lhPick || {};
@@ -3850,7 +4018,13 @@ We never sell your data or use it for adverts.</div>
         <div class="btn-row mt"><button class="btn" data-action="closeSheet">Cancel</button><button class="btn danger" data-action="cloudStopYes">Stop syncing</button></div>`);
     },
     cloudStopYes: () => { window.LHSync.stop(); setCloudPref(null); closeSheet(); render(); toast('Syncing stopped on this device'); },
-    logout: () => {
+    logout: (d) => {
+      const online = session && session.uid && (session.member || cloudPref().uid === session.uid);
+      if (online && !d.sure && (navigator.onLine === false || (window.LHSync && window.LHSync.status !== 'online'))) {
+        return openSheet(`${sheetHead('Some changes may not be sent yet')}<p class="muted">This phone isn't connected to your online records right now. If you log out, changes made here since it was last connected are lost.</p>
+          <div class="btn-row mt"><button class="btn primary" data-action="closeSheet">Stay signed in</button><button class="btn danger" data-action="logout" data-sure="1">Log out anyway</button></div>`);
+      }
+      clearPin();
       // Records kept online leave this device when you log out, so nobody else using it can see them.
       if (session && session.uid && (session.member || cloudPref().uid === session.uid)) {
         state = LH.seed(T()); saveLocal(); setCloudPref(null);
@@ -3859,9 +4033,21 @@ We never sell your data or use it for adverts.</div>
         Promise.all([window.LHCloud.signOut(), window.LHSync.forget()]).then(done, done);
         return;
       }
-      if (window.LHSync && window.LHSync.ready) window.LHSync.stop(); if (session && session.uid && window.LHCloud && window.LHCloud.ready) window.LHCloud.signOut(); session = null; saveSession(); ui.login = { step: 'phone', phone: '' }; location.hash = ''; render(); },
+      if (window.LHSync && window.LHSync.ready) window.LHSync.stop(); if (session && session.uid && window.LHCloud && window.LHCloud.ready) window.LHCloud.signOut(); session = null; saveSession(); ui.login = { step: 'phone', phone: '' }; location.hash = ''; render(); scheduleRentNotes(true); },
     loginBack: () => { ui.login.step = 'phone'; render(); },
     skipPin: () => finishLogin(),
+    pinSheet: () => openSheet(`${sheetHead(getPin() ? 'Change your PIN' : 'Set a PIN')}
+      <form data-form="pinSet" autocomplete="off">${getPin() ? pinField('old', 'PIN you use now') : ''}${pinFields()}<button class="btn primary block lg" type="submit">Save PIN</button></form>
+      ${getPin() ? '<button class="btn ghost block mt-s" data-action="pinOffSheet">Turn the PIN off</button>' : ''}`),
+    pinOffSheet: () => setSheet(`${sheetHead('Turn the PIN off')}<form data-form="pinOff" autocomplete="off">${pinField('old', 'PIN you use now')}<button class="btn danger block lg" type="submit">Turn off</button></form>`),
+    pinForgot: async () => {
+      if (session && session.uid && window.LHCloud && window.LHCloud.ready) {
+        lockSay('Sending a code to your phone…');
+        try { await window.LHCloud.sendCode(session.phone); showLock('code'); } catch (e) { lockSay(e.message); }
+      } else showLock('erase');
+    },
+    pinErase: () => { unlock(); actions.confirmReset({}); },
+    pinBack: () => showLock(),
     pay: () => paySheet(),
     manualPay: () => { const t = myTenant(), a = acct(t); manualPaySheet(a.balance > 0 ? a.balance : a.per); },
     replyRent: () => messageSheet(session.id, 'rent'),
@@ -3875,8 +4061,8 @@ We never sell your data or use it for adverts.</div>
       let changed = false;
       messages().forEach((m) => { if (m.tenantId === t.id && m.from !== viewer && !m.read) { m.read = true; changed = true; } });
       if (changed) { save(); render(); }
-      openSheet(`${sheetHead(viewer === 'tenant' ? `Messages with ${esc(first(state.landlord.name))}` : `Messages with ${esc(first(t.name))}`)}${threadHTML(t.id, viewer)}
-        <button class="btn primary block mt" data-action="${viewer === 'tenant' ? 'writeLandlord' : 'messageTenant'}" data-id="${t.id}">${icon('chat', 'sm')}Write a message</button>`);
+      openSheet(`${sheetHead(viewer === 'tenant' ? `Messages with ${first(state.landlord.name)}` : `Messages with ${first(t.name)}`)}${threadHTML(t.id, viewer)}
+        <button class="btn primary block mt" data-action="${viewer === 'tenant' ? 'writeLandlord' : 'messageTenant'}" data-id="${esc(t.id)}">${icon('chat', 'sm')}Write a message</button>`);
     },
     pickPromise: (d, el) => {
       const form = el.closest('form'); if (!form) return;
@@ -3908,8 +4094,7 @@ We never sell your data or use it for adverts.</div>
       openSheet(`${sheetHead('Report a repair')}
         <form data-form="newRequest">
           <div class="field"><span class="label">What kind?</span><div class="seg">${['Plumbing', 'Electrical', 'Security', 'Doors & windows', 'Other'].map((c, i) => `<label><input type="radio" name="category" value="${c}" ${i === 0 ? 'checked' : ''}><span>${c}</span></label>`).join('')}</div></div>
-          <label class="field"><span class="label">What's wrong?</span><textarea class="input" name="text" required style="min-height:110px" placeholder="e.g. The bathroom tap won't stop dripping"></textarea></label>
-          <label class="field"><span class="label">Photo <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" type="file" name="photo" accept="image/*" capture="environment" style="padding:10px"></label>
+          <label class="field"><span class="label">What's wrong?</span><textarea class="input" name="text" required maxlength="1000" style="min-height:110px" placeholder="e.g. The bathroom tap won't stop dripping"></textarea></label>
           <button class="btn primary block lg" type="submit">Send to ${esc(first(state.landlord.name))}</button>
         </form>`);
     },
@@ -3966,7 +4151,7 @@ We never sell your data or use it for adverts.</div>
   };
 
   function log(text) {
-    state.activity.push({ id: LH.uid('a'), date: iso(T()), who: me().name, text, at: Date.now() });
+    state.activity.push({ id: LH.uid('a'), date: iso(T()), who: me().name.slice(0, 80), text: String(text).slice(0, 300), at: Date.now() });
   }
 
   function finishLogin() {
@@ -4072,7 +4257,7 @@ We never sell your data or use it for adverts.</div>
     if (empty) {
       const L0 = state.landlord;
       state = { ...LH.seed(T()), landlord: L0 };
-      ['properties', 'units', 'tenants', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions', 'smsWaiting'].forEach((k) => { state[k] = []; });
+      ['properties', 'rooms', 'units', 'tenants', 'tenancies', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions', 'smsWaiting'].forEach((k) => { state[k] = []; });
       state.remindedAt = {}; state.receiptSeq = 0;
     }
     // The online records belong to the number you signed in with.
@@ -4132,18 +4317,28 @@ We never sell your data or use it for adverts.</div>
       const code = String(f.get('otp')).trim();
       if (!ui.login.cloud) {
         if (code !== ui.login.code) return toast("That code doesn't match. Check it and try again.");
-        ui.login.step = 'pin'; return render();
+        ui.login.step = 'pin'; return pinReady ? render() : finishLogin();
       }
       if (ui.login.busy) return;
       ui.login.busy = true; render();
       try {
         const u = await window.LHCloud.confirmCode(code);
-        ui.login = { ...ui.login, busy: false, step: 'pin', uid: u.uid }; render();
+        ui.login = { ...ui.login, busy: false, step: 'pin', uid: u.uid }; if (pinReady) render(); else finishLogin();
       } catch (e) {
         ui.login.busy = false; render(); toast(e.message);
       }
     },
-    pin: () => finishLogin(),
+    pin: async (f) => { if (await savePin(f)) finishLogin(); },
+    pinSet: async (f) => { if (getPin() && !(await checkPin(f.get('old')))) return; if (await savePin(f)) { closeSheet(); render(); toast('PIN saved'); } },
+    pinOff: async (f) => { if (await checkPin(f.get('old'))) { clearPin(); closeSheet(); render(); toast('PIN turned off'); } },
+    unlock: async (f, form) => { if (await checkPin(f.get('pin'))) unlock(); else if (document.getElementById('lock')) { form.reset(); lockSay(); } },
+    unlockCode: async (f) => {
+      try {
+        const u = await window.LHCloud.confirmCode(String(f.get('otp')).trim());
+        if (u.uid !== session.uid) throw new Error("That number doesn't match this account.");
+        clearPin(); unlock(); render(); toast('Unlocked. Set a new PIN under Account & privacy.');
+      } catch (e) { lockSay(e.message); }
+    },
     sendMessage: (f) => {
       if (session.role === 'caretaker') return;
       const tenantSide = session.role === 'tenant';
@@ -4166,8 +4361,8 @@ We never sell your data or use it for adverts.</div>
       if (!t || !(amount > 0)) return toast('Choose a tenant and an amount');
       const isCare = session.role === 'caretaker';
       if (isCare && session.member && (f.get('method') || 'Cash') !== 'Cash') return toast('Caretakers record cash payments only');
-      const p = addPayment({ tenantId: t.id, amount, date: f.get('date') || iso(T()), method: f.get('method') || 'Cash', ref: (f.get('ref') || '').trim(), by: isCare ? 'caretaker' : 'landlord', byName: me().name, status: 'confirmed' });
-      paidSheet(p, isCare ? `Receipt sent to ${first(t.name)} and ${first(state.landlord.name)}` : `${t.name} · ${p.method} · receipt sent`);
+      const p = addPayment({ tenantId: t.id, amount, date: f.get('date') && f.get('date') <= iso(T()) ? f.get('date') : iso(T()), method: f.get('method') || 'Cash', ref: (f.get('ref') || '').trim().slice(0, 60), by: isCare ? 'caretaker' : 'landlord', byName: me().name, status: 'confirmed' });
+      paidSheet(p, isCare ? `${t.name} · receipt ready` : `${t.name} · ${p.method} · receipt ready`);
     },
     pay: (f) => {
       const t = myTenant(), net = LH.network(t.phone);
@@ -4175,13 +4370,13 @@ We never sell your data or use it for adverts.</div>
       if (!(amount > 0)) return toast('Enter an amount');
       setSheet(`<div class="waiting"><div class="pulse">${icon('phone', 'lg')}</div>
         <h2 style="font:650 20px/1.25 var(--font-display)">Check your phone</h2>
-        <p class="muted mt-s">Approve <strong>${money(amount)}</strong> with your ${LH.wallet(net)} PIN.<br>The prompt was sent to ${LH.prettyPhone(t.phone)}.</p>
+        <p class="muted mt-s">Approve <strong>${money(amount)}</strong> with your ${LH.wallet(net)} PIN.<br>Demo only: nothing was sent and no money moves.</p>
         <div class="small faint mt">Waiting for ${net}…</div>
         <button class="btn ghost block mt" data-action="closeSheet">Cancel</button></div>`);
       const pending = setTimeout(() => {
         if (!sheetRoot.querySelector('.waiting')) return; // cancelled
         const p = addPayment({ tenantId: t.id, amount, date: iso(T()), method: LH.wallet(net), ref: (net === 'MTN' ? 'MP' : 'CI') + Math.floor(1e9 + Math.random() * 9e9), by: 'tenant', byName: t.name, status: 'confirmed' });
-        paidSheet(p, `${LH.wallet(net)} · receipt sent to you and ${first(state.landlord.name)}`);
+        paidSheet(p, `${LH.wallet(net)} · demo payment`);
       }, 3200);
       sheetRoot.addEventListener('click', function once(e) { if (e.target.closest('[data-action=closeSheet]')) { clearTimeout(pending); sheetRoot.removeEventListener('click', once); } });
     },
@@ -4189,8 +4384,7 @@ We never sell your data or use it for adverts.</div>
       const t = myTenant();
       const amount = Math.round(Number(f.get('amount')) * 100) / 100;
       if (!(amount > 0)) return toast('Enter the amount you sent');
-      const file = f.get('proof');
-      state.payments.push({ id: LH.uid('p'), tenantId: t.id, amount, date: iso(T()), method: f.get('method'), ref: (f.get('ref') || '').trim(), by: 'tenant', byName: t.name, status: 'pending', proof: file && file.name ? file.name : '', note: (f.get('note') || '').trim(), at: Date.now() });
+      state.payments.push({ id: LH.uid('p'), tenantId: t.id, amount, date: iso(T()), method: f.get('method'), ref: (f.get('ref') || '').trim().slice(0, 60), by: 'tenant', byName: t.name.slice(0, 80), status: 'pending', proof: '', note: (f.get('note') || '').trim().slice(0, 300), at: Date.now() });
       save(); closeSheet(); render();
       toast(`Sent. ${first(state.landlord.name)} will confirm it.`);
     },
@@ -4209,9 +4403,10 @@ We never sell your data or use it for adverts.</div>
       const n = { id: LH.uid('n'), title, body, audience: aud, channels: ch, date: iso(T()) };
       state.notices.push(n);
       const count = audienceTenants(aud).length;
-      log(`Sent "${title}" to ${audienceName(aud)}`);
+      log(`Wrote "${title}" for ${audienceName(aud)}`);
       save(); closeSheet(); go('notices'); render();
-      toast(`Sent to ${count} tenant${count === 1 ? '' : 's'}`);
+      if (ch.includes('whatsapp') || ch.includes('sms')) setTimeout(() => noticeSendSheet(n.id), 450);
+      else toast(`In the app for ${count} tenant${count === 1 ? '' : 's'}`);
     },
     helperAnswer: (f) => answerHelper(String(f.get('v') || '')),
     momoNames: (f) => {
@@ -4237,11 +4432,13 @@ We never sell your data or use it for adverts.</div>
       if (back) {
         // Someone who rented before: a new tenancy on the same person, so all their history stays together.
         t = back;
-        Object.assign(t, { lines: readLines(f, t.phone), lang: f.get('lang') || t.lang });
+        Object.assign(t, { lines: readLines(f, t.phone) });
+        setRemind(t, f);
         LH.startTenancy(state, t, unitId, since, { dueDay, every, deposit: Number(f.get('deposit')) || 0 });
         log(`${t.name} came back, now in ${unitOf(t).label}, ${propOf(unitOf(t)).name}`);
       } else {
-        t = { id: LH.uid('t'), name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f), lang: f.get('lang') };
+        t = { id: LH.uid('t'), name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f) };
+        setRemind(t, f);
         state.tenants.push(t);
         LH.startTenancy(state, t, unitId, since, { dueDay, every, deposit: Number(f.get('deposit')) || 0 });
         inviteData(t); // creates their personal invite
@@ -4259,8 +4456,9 @@ We never sell your data or use it for adverts.</div>
       if (!(dueDay >= 1 && dueDay <= 31)) return toast('Rent due day must be from 1 to 31');
       const every = Math.round(Number(f.get('every')) || 1);
       if (!(every >= 1 && every <= 24)) return toast('Payment period must be from 1 to 24 months');
-      Object.assign(t, { name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f), lang: f.get('lang') });
-      // The current tenancy's terms (moving to another space is its own step, so history isn't rewritten).
+      Object.assign(t, { name: f.get('name').trim(), phone, lines: readLines(f, phone), momoName: momoNameOf(f) });
+      setRemind(t, f);
+      // The current tenancy's terms (the space itself can't be changed here).
       const tn = LH.currentTenancy(state, t);
       if (tn && !tn.moveOut) Object.assign(tn, { dueDay, every, deposit: Number(f.get('deposit')) || 0, name: t.name, phone: t.phone, moveIn: f.get('since') || tn.moveIn });
       LH.mirrorTenancy(state, t);
@@ -4276,6 +4474,7 @@ We never sell your data or use it for adverts.</div>
     joinOtp: (f) => {
       const j = ui.join; if (!j) return;
       if (String(f.get('otp')).trim() !== j.otp) return toast('That code is not right. Check it and try again.');
+      if (session && session.uid) return toast('You are signed in on this phone. Log out first, then open the link again.');
       const t = acceptInvite(j.data);
       ui.join = null;
       session = { role: 'tenant', id: t.id }; saveSession();
@@ -4382,7 +4581,7 @@ We never sell your data or use it for adverts.</div>
       if (!x || !t) return toast('Choose who paid');
       const m = x.m;
       if (alreadyRecorded(m)) return toast('That payment is already recorded');
-      const p = addPayment({ tenantId: t.id, amount: m.amount, date: m.date && m.date <= iso(T()) ? m.date : iso(T()), method: LH.wallet(m.net || LH.network(state.landlord.phone)), ref: m.ref || '', by: 'landlord', byName: me().name, status: 'confirmed', smsKey: smsKey(m), fromSms: true });
+      const p = recordFromSms(t, m, me().name);
       if (m.phone && m.phone !== LH.cleanPhone(t.phone) && !(t.lines || []).includes(m.phone)) t.lines = [...(t.lines || []), m.phone];
       log(`Recorded ${money(m.amount)} from ${t.name} using a mobile money message${m.phone ? ` (line ${LH.prettyPhone(m.phone)} saved)` : ''}`);
       save(); render();
@@ -4450,6 +4649,8 @@ We never sell your data or use it for adverts.</div>
       if (!(want >= 1 && want <= 40)) return toast('A house needs 1 to 40 bed spaces');
       if (want < taken) return toast(`${taken} tenants live here, so it needs at least ${taken} bed spaces`);
       if (!(rent > 0)) return toast('Enter the rent per bed space');
+      const used = new Set((state.tenancies || []).map((x) => x.unitId)); // once rented: kept for their history
+      if (us.length - want > us.filter((u) => !tenantIn(u) && !used.has(u.id)).length) return toast('Some empty bed spaces were rented before, so they are kept for their history');
       const bedNo = (u) => Number((u.label.match(/(\d+)\s*$/) || [])[1]) || 0;
       // Rename and set the rent on every bed space in the house.
       const from = f.get('from') || iso(T());
@@ -4459,7 +4660,7 @@ We never sell your data or use it for adverts.</div>
         for (let i = us.length; i < want; i++) state.units.push({ id: LH.uid('U'), propertyId: pid, house: name, label: `${name} · Bed ${++next}`, rent, service: us[0] ? us[0].service || 0 : 0, serviceName: 'Service charge', period: 'term' });
       } else if (want < us.length) {
         // Remove empty bed spaces only, highest numbers first.
-        const drop = us.filter((u) => !tenantIn(u)).sort((a, b) => bedNo(b) - bedNo(a)).slice(0, us.length - want).map((u) => u.id);
+        const drop = us.filter((u) => !tenantIn(u) && !used.has(u.id)).sort((a, b) => bedNo(b) - bedNo(a)).slice(0, us.length - want).map((u) => u.id);
         state.units = state.units.filter((u) => !drop.includes(u.id));
       }
       log(`Updated ${name}: ${want} bed spaces at ${money(rent)} per term`);
@@ -4487,11 +4688,16 @@ We never sell your data or use it for adverts.</div>
       if (phone.length !== 10) return toast('Check the phone number');
       if (!props.length) return toast('Choose at least one property');
       const c = { id: LH.uid('C'), name: f.get('name').trim(), phone, propertyIds: props, since: iso(T()) };
-      state.caretakers.push(c); log(`Invited ${c.name} as caretaker`);
-      save(); closeSheet(); render(); toast(`Invite sent to ${LH.prettyPhone(phone)}`);
+      state.caretakers.push(c); log(`Added ${c.name} as caretaker`);
+      save(); render();
+      const msg = `Dear ${c.name},\n\nYou have been added as a caretaker for ${props.map((id) => (byId(state.properties, id) || NO_PROP).name).join(', ')} on Landlord Hub.\n\nOpen the link below and sign in with your number, ${LH.prettyPhone(phone)}:\n\n${appBase()}?invited=1\n\nThe Management`;
+      setSheet(`${sheetHead(`${first(c.name)} has been added`)}<p class="muted">${syncOn() ? `Tell ${esc(first(c.name))} how to sign in.` : `${esc(first(c.name))} can sign in once your records are online (More, then Your records online).`}</p>
+        <a class="btn primary block lg mt" href="${LH.waLink(phone, msg)}" target="_blank" rel="noopener">${icon('chat', 'sm')}Send by WhatsApp</a>
+        <a class="btn block mt-s" href="${LH.smsLink(phone, msg)}">${icon('sms', 'sm')}Send by SMS</a>
+        <button class="btn ghost block mt-s" data-action="closeSheet">Done</button>`);
     },
     newRequest: (f) => {
-      state.requests.push({ id: LH.uid('r'), tenantId: session.id, category: f.get('category'), text: f.get('text').trim(), status: 'open', date: iso(T()) });
+      state.requests.push({ id: LH.uid('r'), tenantId: session.id, category: f.get('category'), text: f.get('text').trim().slice(0, 1000), status: 'open', date: iso(T()) });
       save(); closeSheet(); render(); toast(`Sent to ${first(state.landlord.name)}`);
     },
   };
@@ -4507,6 +4713,7 @@ We never sell your data or use it for adverts.</div>
       form.querySelectorAll('[data-action="roomEveryPick"]').forEach((c) => c.classList.toggle('active', Number(c.dataset.v) === n));
     },
     roomSpaces: (el) => { const r = el.closest('.room-row'); if (r) r.dataset.touched = '1'; },
+    remindMode: (el) => { const form = el.closest('form'), own = form.querySelector('[name=remindMode]:checked').value === 'own'; form.querySelector('#remind-own').hidden = !own; form.querySelector('#remind-usual').hidden = own; },
     whoMoves: (el) => {
       const form = el.closest('form'), back = form.querySelector('[name=who]:checked').value === 'returning';
       form.querySelector('#new-person').hidden = back;
@@ -4617,17 +4824,22 @@ We never sell your data or use it for adverts.</div>
     phoneNet: (el) => {
       const n = LH.network(el.value);
       const h = document.getElementById('net-help');
-      h.innerHTML = n ? `<span class="net ${n}">${n}</span> — ${n === 'Zamtel' ? 'they can pay you directly and you confirm it' : 'they can pay in the app with ' + LH.wallet(n)}` : "We'll send them an invite by SMS. They confirm with a one-time code.";
+      h.innerHTML = n ? `<span class="net ${n}">${n}</span> Payments from this line are matched to them.` : 'Type all the numbers, like 96 123 4567.';
     },
   };
 
   /* ---------- Event wiring ---------- */
   document.addEventListener('click', (e) => {
     const after = e.target.closest('[data-after]');
+    if (after && after.dataset.after === 'noticed') {
+      const n = byId(state.notices, after.dataset.n); if (!n) return;
+      n.sentTo = [...new Set([...(n.sentTo || []), after.dataset.id])]; save();
+      after.textContent = 'Opened'; after.classList.remove('primary'); return;
+    }
     if (after && after.dataset.after === 'reminded') {
       state.remindedAt[after.dataset.id] = iso(T());
       const t = byId(state.tenants, after.dataset.id);
-      log(`Sent a rent reminder to ${t.name}`); save();
+      log(`Opened a rent reminder for ${t ? t.name : 'a tenant'}`); save();
       after.textContent = 'Sent'; after.classList.remove('primary');
       return;
     }
@@ -4676,6 +4888,7 @@ We never sell your data or use it for adverts.</div>
   window.addEventListener('offline', render);
 
   load();
+  if (session && getPin()) showLock();
   render();
 
   // Records online: carry on syncing if this device was syncing when it was last open.

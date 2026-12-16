@@ -35,6 +35,8 @@ function sendJson(res, status, body) {
 }
 
 http.createServer((req, res) => {
+  // No guessing of file types, no showing the app inside someone else's page.
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer');
   let urlPath;
   try { urlPath = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
 
@@ -76,10 +78,10 @@ http.createServer((req, res) => {
   if (!file.startsWith(root + path.sep)) { res.writeHead(403); return res.end(); }
   const parts = path.relative(root, file).toLowerCase().split(/[\\/]+/);
   // Saved invites, private notes and codes, tests, tools, and hidden files and folders (.git, .claude …).
-  const PRIVATE = ['data', 'local', 'node_modules', 'android', 'www', 'scripts', 'tests', 'docs', 'graphix'];
+  const PRIVATE = ['data', 'local', 'node_modules', 'android', 'www', 'scripts', 'tests', 'docs', 'graphix', 'functions', 'server.js', 'package.json', 'package-lock.json', 'firebase.json', 'firestore.indexes.json', 'capacitor.config.json'];
   const ALLOWED_BUILDS = ['landlord-hub-test.apk', 'landlord-hub.apk'];
-  if (PRIVATE.includes(parts[0]) || parts.some((p) => p.startsWith('.')) || parts[0] === 'server.js' || parts[0] === 'package.json'
-    || parts[0] === 'package-lock.json' || /\.(md|rules|py)$/.test(parts[parts.length - 1])
+  if (PRIVATE.includes(parts[0]) || parts.some((p) => p.startsWith('.'))
+    || /\.(md|rules|py|log)$/.test(parts[parts.length - 1])
     || (parts[0] === 'builds' && !(parts.length === 2 && ALLOWED_BUILDS.includes(parts[1])))) { res.writeHead(404); return res.end('Not found'); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }

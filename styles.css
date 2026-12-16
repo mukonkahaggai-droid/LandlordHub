@@ -1072,3 +1072,13 @@ body.loading-data::before {
 .sms-body { margin: 10px 0 12px; padding: 12px 14px; border-radius: 4px 16px 16px 16px; background: var(--surface-2); font-size: calc(14.5px * var(--ts)); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 .text-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+
+/* PIN lock: covers everything until the PIN is right. */
+#lock { position: fixed; inset: 0; z-index: 5000; overflow: auto; background: var(--bg); }
+body.locked { overflow: hidden; }
+body.locked #app, body.locked #sheet-root { visibility: hidden; }
+.lock-say { margin-top: 14px; text-align: center; color: var(--overdue); min-height: 1.4em; }
+/* Reminder days on the tenant form */
+fieldset.field { border: 0; padding: 0; margin-inline: 0; min-width: 0; }
+fieldset.field legend { padding: 0; }
+#remind-own { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }

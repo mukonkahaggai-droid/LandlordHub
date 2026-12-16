@@ -23,7 +23,7 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 **Landlord**
 - Dashboard: expected / received / outstanding / overdue, collection progress, 6-month chart
 - Payments tenants reported (e.g. Zamtel) waiting for confirmation
-- Needs attention: late tenants with one-tap WhatsApp/SMS reminders in English, Bemba or Nyanja
+- Needs attention: late tenants with one-tap WhatsApp/SMS reminders
 - Tenants: search, filters, full ledger per tenant, record payment (cash, MoMo, Airtel, Zamtel, bank), partial and advance rent
 - Properties and units, including boarding houses billed per bed per term, service charges (water, ZESCO, security)
 - Notices with templates: water/power, rent increase, late payment, notice to vacate
@@ -53,4 +53,4 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 - Sign-in with a phone number and SMS code uses Firebase (project `landlord-hub-volta`, Zambian numbers only, a test number for development). The PIN and fingerprint step is still simulated, and records still live on each device until they move online
 - MTN MoMo / Airtel Money payments are simulated; the real flow needs the Collections API and Airtel Open API with callbacks
 - WhatsApp/SMS reminders open WhatsApp or the SMS app with the message filled in; automatic sending needs WhatsApp Business API and an SMS gateway
-- Bemba and Nyanja wording, the privacy notice and the ZRA tax estimate are drafts to be checked by a native speaker, a lawyer and ZRA respectively
+- The privacy notice and the ZRA tax estimate are drafts to be checked by a lawyer and ZRA respectively

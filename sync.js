@@ -50,6 +50,26 @@
   var intl = function (p) { var d = String(p || '').replace(/\D/g, ''); if (d.indexOf('260') === 0) d = d.slice(3); if (d.charAt(0) === '0') d = d.slice(1); return d ? '+260' + d : ''; };
   var local = function (p) { var d = String(p || '').replace(/\D/g, ''); if (d.indexOf('260') === 0) d = '0' + d.slice(3); return d; };
 
+  /* Nothing that arrives is trusted to be well formed. A tenant's phone, or anyone with a pay link, writes some of
+     these records, so each one is checked before the app uses it: a record with an odd id or no real amount is left
+     out, and a field of the wrong kind is put right. firestore.rules refuse the same things on Google's side. */
+  var ID = /^[A-Za-z0-9_-]{1,64}$/, DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+  var TEXTS = ['tenantId', 'tenancyId', 'propertyId', 'unitId', 'roomId', 'name', 'phone', 'method', 'ref', 'receipt', 'byName', 'proof', 'note', 'sms', 'sentAt', 'fromPhone', 'toPhone', 'category', 'text', 'title', 'body', 'who', 'smsTxn'];
+  function tidy(c, id, raw) {
+    if (!ID.test(id) || !raw || typeof raw !== 'object') return null;
+    var d = Object.assign({}, raw, { id: id }), now = new Date(), two = function (n) { return (n < 10 ? '0' : '') + n; };
+    if (c === 'payments' && !(typeof d.amount === 'number' && isFinite(d.amount) && d.amount > 0)) return null;
+    TEXTS.forEach(function (k) { if (d[k] != null && typeof d[k] !== 'string') d[k] = typeof d[k] === 'number' ? String(d[k]) : ''; });
+    if (['payments', 'requests', 'messages', 'activity', 'notices', 'deductions'].indexOf(c) >= 0 && !DAY.test(d.date)) d.date = now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate());
+    ['at', '_o'].forEach(function (k) { if (k in d && !(typeof d[k] === 'number' && isFinite(d[k]))) delete d[k]; });
+    if (c === 'messages' && d.promise != null && !DAY.test(d.promise)) d.promise = null;
+    if (c === 'requests' && ['open', 'progress', 'done'].indexOf(d.status) < 0) d.status = 'open';
+    if (c === 'payments' && ['pending', 'confirmed', 'rejected'].indexOf(d.status) < 0) d.status = 'pending';
+    if (c === 'notices' && !Array.isArray(d.channels)) d.channels = ['app'];
+    if (c === 'caretakers' && !Array.isArray(d.propertyIds)) d.propertyIds = [];
+    return d;
+  }
+
   // Fields the rules and other devices rely on: which property each record belongs to, and a
   // fixed order so lists come back in the same order on every device.
   function prepare(st) {
@@ -93,7 +113,9 @@
   function landlordDoc(st, phone) {
     var L = st.landlord || {};
     // momoNames: the names the landlord's lines are registered in, so tenants' phones recognise money sent to them.
-    return clean({ name: L.name || '', phone: intl(phone || L.phone), business: L.business || '', email: L.email || '', payout: L.payout || '', joined: L.joined || '', momoNames: Array.isArray(L.momoNames) ? L.momoNames.slice(0, 4) : [] });
+    return clean({ name: L.name || '', phone: intl(phone || L.phone), business: L.business || '', email: L.email || '', payout: L.payout || '', joined: L.joined || '', momoNames: Array.isArray(L.momoNames) ? L.momoNames.slice(0, 4) : [],
+      // The usual reminder days, so a tenant's own phone follows them.
+      remindDays: window.LH.remindClean(window.LH.remindUpgrade(Object.assign({}, st.reminders))) });
   }
   function settingsDoc(st) { var o = {}; SETTINGS.forEach(function (k) { if (st[k] !== undefined) o[k] = st[k]; }); return clean(o); }
 
@@ -147,7 +169,7 @@
         var S = res[1].exists ? res[1].data() : {};
         SETTINGS.forEach(function (k) { if (S[k] !== undefined) out[k] = S[k]; });
         COLS.forEach(function (c, i) {
-          out[c] = res[i + 2].docs.map(function (d) { return d.data(); }).sort(function (x, y) { return (x._o || 0) - (y._o || 0); });
+          out[c] = res[i + 2].docs.map(function (d) { return tidy(c, d.id, d.data()); }).filter(Boolean).sort(function (x, y) { return (x._o || 0) - (y._o || 0); });
         });
         return out;
       });
@@ -189,11 +211,12 @@
       if (drop) { list.splice(at, 1); return true; }
       return false;
     }
-    var data = d.data(), s = stable(data);
+    var raw = d.data(), s = stable(raw), data = tidy(c, d.id, raw);
     delete orphans[path];
+    if (!data) return false;
     if (shadow[path] === s && at >= 0) return false; // nothing new (usually our own change coming back)
     shadow[path] = s;
-    if (at >= 0) { if (stable(list[at]) === s) return false; list[at] = data; return true; }
+    if (at >= 0) { if (stable(list[at]) === stable(data)) return false; list[at] = data; return true; }
     // A new record: put it in its place in the list.
     var pos = list.findIndex(function (x) { return (x._o || 0) > (data._o || 0); });
     if (pos < 0) list.push(data); else list.splice(pos, 0, data);
@@ -335,7 +358,8 @@
   }
   var isDoc = function (ref) { return typeof ref.collection === 'function' && typeof ref.where !== 'function'; };
   function emptyShare() { var st = { version: 1, landlord: { id: 'L1', name: '', phone: '' }, reminders: {}, remindedAt: {}, receiptSeq: 0 }; COLS.forEach(function (c) { st[c] = []; }); return st; }
-  function putLandlord(st, data) { st.landlord = { id: 'L1', name: data.name || '', phone: local(data.phone), business: data.business || '', email: data.email || '', payout: data.payout || '', momoNames: Array.isArray(data.momoNames) ? data.momoNames : [] }; }
+  function putLandlord(st, data) { st.landlord = { id: 'L1', name: data.name || '', phone: local(data.phone), business: data.business || '', email: data.email || '', payout: data.payout || '', momoNames: Array.isArray(data.momoNames) ? data.momoNames : [],
+    remindDays: data.remindDays && typeof data.remindDays === 'object' ? window.LH.remindClean(data.remindDays) : null }; }
   function upsert(list, data) {
     var at = list.findIndex(function (x) { return x.id === data.id; });
     if (at >= 0) { list[at] = data; return; }
@@ -350,8 +374,7 @@
       res.forEach(function (r, i) {
         var col = src[i][0];
         if (col === 'landlord') { if (r.exists) putLandlord(st, r.data()); return; }
-        if (isDoc(src[i][1])) { if (r.exists) upsert(st[col], r.data()); return; }
-        r.docs.forEach(function (d) { upsert(st[col], d.data()); });
+        (isDoc(src[i][1]) ? (r.exists ? [r] : []) : r.docs).forEach(function (d) { var data = tidy(col, d.id, d.data()); if (data) upsert(st[col], data); });
       });
       return st;
     });
@@ -416,7 +439,7 @@
       } else if (isDoc(ref)) {
         unsubs.push(ref.onSnapshot(function (d) {
           var st = hooks.get(), list = st[col] = st[col] || [], path = col + '/' + d.id;
-          if (d.exists) { var data = d.data(); if (shadow[path] !== stable(data)) { shadow[path] = stable(data); memberData[path] = data; upsert(list, data); hooks.changed(); } }
+          if (d.exists) { var data = tidy(col, d.id, d.data()); if (data && shadow[path] !== stable(data)) { shadow[path] = stable(data); memberData[path] = data; upsert(list, data); hooks.changed(); } }
           else { var at = list.findIndex(function (x) { return x.id === d.id; }); if (at >= 0) { list.splice(at, 1); delete shadow[path]; hooks.changed(); } }
           done();
         }, fail));
@@ -426,7 +449,8 @@
           snap.docChanges().forEach(function (ch) {
             var d = ch.doc, path = col + '/' + d.id, at = list.findIndex(function (x) { return x.id === d.id; });
             if (ch.type === 'removed') { if (at >= 0) { list.splice(at, 1); changed = true; } delete shadow[path]; delete memberData[path]; return; }
-            var data = d.data(), sd = stable(data);
+            var data = tidy(col, d.id, d.data()); if (!data) return;
+            var sd = stable(data);
             memberData[path] = data;
             if (shadow[path] === sd && at >= 0) return;
             shadow[path] = sd;
@@ -462,5 +486,6 @@
     return db.collection('landlords').doc(lid).collection('payments').doc(p.id).set(clean(p));
   };
 
+  api.tidy = tidy;
   window.LHSync = api;
 })();

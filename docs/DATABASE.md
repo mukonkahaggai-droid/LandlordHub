@@ -23,7 +23,7 @@ landlords/{landlordUid}                 name, phone (+260…), business, email, 
   rooms/{id}                            propertyId, name
   units/{id}                            a space in a room: propertyId, roomId, spaceNo, label, rent, service,
                                         serviceName, period, rates: [{ from, rent, service }] (rent changes and when)
-  tenants/{id}                          the person: name, phone, lines, lang — plus a copy of their current
+  tenants/{id}                          the person: name, phone, lines — plus a copy of their current
                                         tenancy (tenancyId, unitId, propertyId, since, dueDay, every, deposit, ended)
   tenancies/{id}                        one person in one space: tenantId, name, phone, propertyId, roomId, unitId,
                                         spaceNo, moveIn, moveOut (null while they live there), chargeFrom/chargeTo
