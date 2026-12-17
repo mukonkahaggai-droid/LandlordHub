@@ -151,6 +151,9 @@ A person who isn't signed in, or is signed in but isn't the landlord or one of t
   The app shows a warning on a record that no longer matches it.
 - A wrong payment is fixed with **Fix a mistake**: a correcting entry `x-<paymentId>` takes the amount back off, and
   a new receipt is made if money did come. The first receipt stays, marked as corrected.
+- Documents start as drafts, with every word editable (kept on that phone only, not synced). After printing or signing in the
+  app, **Edit** stays until the document is sent: it makes a new version with a new ID, and the old one shows as Replaced.
+  Once sent, or signed by hand, it is locked.
 - The lock is enforced online by `firestore.rules` (`npm run test:rules`). **It only takes effect once the rules are
   deployed.** Until then documents and delivery lines stay on the device. Someone with owner access to the Firebase
   project can still change data, so a real write-once copy needs storage with a retention lock.

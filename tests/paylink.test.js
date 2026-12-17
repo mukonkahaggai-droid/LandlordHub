@@ -120,6 +120,31 @@ check('A network message under another sender name or a short code is known by i
 });
 check('Zamtel sent: the ID has letters only, the date is day first', () => has(read('You have sent ZMW 45.00 to John Phiri - 955000111 on 04-11-2026 22:57:02 under Txn ID: BBTGXXLP.'), { kind: 'sent', amount: 45, ref: 'BBTGXXLP', time: '2026-11-04 22:57' }));
 
+// Every "money sent" wording the landlord gave (17 Dec 2026), with made-up names, numbers and IDs. The Zamtel ones are drafts.
+const ZAM = (to, id) => `You have sent ZMW 1,500.00 to ${to} on 17/12/2026 at 22:03. Fee: ZMW 2.50. New balance: ZMW 80.00. ${id}.`;
+const SENT = {
+  zamtelZamtel: [ZAM('John Phiri (0955000111)', 'Trans ID: 7845123690'), { amount: 1500, net: 'Zamtel', toName: 'John Phiri', toPhone: '0955000111', ref: '7845123690', time: '2026-12-17 22:03' }],
+  zamtelAirtel: [ZAM('John Phiri - 0977000111 (Airtel Money)', 'Ref: BBTGXXLP'), { amount: 1500, net: 'Zamtel', toName: 'John Phiri', toPhone: '0977000111', ref: 'BBTGXXLP', time: '2026-12-17 22:03' }],
+  zamtelMtn: [ZAM('John Phiri - 0767000111 (MTN MoMo)', 'Ref: 7845123690'), { amount: 1500, net: 'Zamtel', toPhone: '0767000111', ref: '7845123690' }],
+  mtnOther: ["Y'ello. Payment of ZMW 1.00 to AIRTEL NFS successful at 2026-12-17 22:03:07.Message:- RUTH TEMBO,Rent. Your new balance: 316.59 ZMW.Financial Transaction ID: 11000000951. Enjoy quicker & easier transactions on the MoMo app. Visit https://linktr.ee/MTNZambia to download.", { amount: 1, net: 'MTN', toName: 'RUTH TEMBO', nameUnsure: true, toPhone: null, ref: '11000000951', time: '2026-12-17 22:03' }],
+  mtnMtn: [MTN_SENT, { amount: 1, net: 'MTN', toName: 'Mary Banda', nameUnsure: false, toPhone: '0765000111' }],
+  airtelOther1: ['Payment of ZMW 300.00 Till Number MNOWALLET NFS SETTLEMENT ACCOUNT. Airtel Money bal is ZMW 18.31. TID : MP261217.2158.I60001.', { amount: 300, net: 'Airtel', toName: null, ref: 'MP261217.2158.I60001', time: '2026-12-17 21:58' }],
+  airtelOther2: ['You have sent Money to JOHN PHIRI on 0763000333.Amount K300. Txn. ID : MP261217.2158.I60001.Your available balance is K18.31', { amount: 300, net: 'Airtel', toName: 'JOHN PHIRI', toPhone: '0763000333', ref: 'MP261217.2158.I60001', time: '2026-12-17 21:58' }],
+  airtelAirtel: ['Money sent to MARY BANDA on 770000222.Amount ZMW 1.00. Your bal is ZMW 69.03.TID: PP261215.1526.I80002.', { amount: 1, net: 'Airtel', toName: 'MARY BANDA', toPhone: '0770000222', ref: 'PP261215.1526.I80002', time: '2026-12-15 15:26' }],
+};
+check('Sent: every wording gives the amount, network, time and ID', () => { for (const k in SENT) { has(read(SENT[k][0]), { kind: 'sent', ...SENT[k][1] }); has(read(SENT[k][0].replace(/ /g, '\n')), { kind: 'sent', ...SENT[k][1] }); } });
+check('Sent: Airtel\'s two messages pasted together, either way round, are one payment', () => {
+  const [a, b] = [SENT.airtelOther1[0], SENT.airtelOther2[0]];
+  [`1. ${a}\n2. ${b}`, `${b}\n${a}`].forEach((t) => has(read(t), SENT.airtelOther2[1]));
+});
+check('Sent: a payment that failed is not read as paid', () => assert.strictEqual(read("Y'ello. Payment of ZMW 1.00 to AIRTEL NFS failed at 2026-12-17 22:03:07. Financial Transaction ID: 11000000951"), null));
+check('Sent from one network, received on another: the landlord\'s Check matches them', () => {
+  const pair = (k, from, body) => { const m = read(SENT[k][0]); const r = LH.findPaymentSms({ ...m, names: ['Ruth Tembo'], phones: [] }, [{ from, body, date: ms('2026-12-17T22:04:00') }]); assert.strictEqual(r.length, 1, k); assert.strictEqual(r[0].result.verdict, 'match', k); };
+  pair('mtnOther', 'AirtelMoney', 'You have received K1 from RUTH TEMBO. Txn. ID: CI261217.2203.B10004. Reason: Rent.');
+  pair('zamtelAirtel', 'AirtelMoney', 'You have received K1500 from RUTH TEMBO. Txn. ID: CI261217.2203.B10005. Reason: Rent.');
+  pair('airtelOther1', 'MoMo', 'Yello.You have received ZMW 300.00 from Airtel NFS - Ruth Tembo (XXXXXXX0333) on your mobile money account at 2026-12-17T21:58:44.830. Message from sender: MP261217.2158.I60001. Financial Transaction ID: 11000000960');
+});
+
 const q = (o) => Object.assign({ amounts: [600], phones: ['0977000001'], names: ['Mary Phiri'] }, o);
 check('Landlord checks alone: NFS message found by amount, to be looked at', () => {
   const r = LH.findTenantSms(q(), inbox); assert.strictEqual(r.length, 2); r.forEach((x) => assert.strictEqual(x.result.verdict, 'unsure')); assert.ok(r[0].body.includes('1413'));

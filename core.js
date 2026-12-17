@@ -516,7 +516,9 @@
      The first check is the name it went to: it must be the landlord's (LH.paidToLandlord). */
   LH.parseSentSms = function (text) {
     const s = String(text || '').replace(/\s+/g, ' ').trim();
-    if (!/\b(you have sent|you have transferred|you have paid|sent to|transferred to|money sent)\b/i.test(s)) return null;
+    // "Payment of ZMW 1.00 to AIRTEL NFS successful" (MTN) and "Payment of ZMW 300.00 Till Number …" (Airtel): to another network.
+    if (!/\b(you have sent|you have transferred|you have paid|sent to|transferred to|money sent|payment of (?:ZMW|ZK|K)\s?[\d,.]+ (?:to|till number))\b/i.test(s)) return null;
+    if (/\b(failed|unsuccessful|not successful|declined|insufficient)\b/i.test(s)) return null;
     if (/\b(you have received|money received|received from|airtime|bundle|withdraw|cash ?out)\b/i.test(s)) return null;
     // Amount: K10, ZMW 1,000.00, or 1.00 ZMW; never a balance or a fee.
     let amount = null; const re = /(?:\b(?:ZMW|ZK)\s?|\bK\s?)([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s?(?:ZMW|ZK)\b/gi; let m;
@@ -531,15 +533,18 @@
     const FULL = /(?:\+?260|\b0)[\s-]?(?:9[5-7]|7[5-7]|57)(?:[\s-]?\d){7}(?!\d)/, BARE = /\b(?:9[5-7]|7[5-7]|57)\d{7}\b/;
     const ph = toPart.match(FULL) || toPart.match(BARE);
     const words = toPart.replace(/\(?\+?\d[\d\s-]*\)?/g, ' ').replace(/\bon\b.*$/i, ' ').split(/[.,;:]/)[0];
-    const name = (words.match(/[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,4}/) || [''])[0].replace(/\s+(on|at|via|the)$/i, '').trim() || null;
+    let name = (words.match(/[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,4}/) || [''])[0].replace(/\s+(on|at|via|the)$/i, '').trim() || null;
+    // MTN to another network goes "to AIRTEL NFS", with a person's name in "Message:- RUTH TEMBO,Rent". It doesn't say whose name that is.
+    let nameUnsure = false;
+    if (/\bNFS\b|settlement/i.test(words)) { name = ((s.match(/\bMessage\s*:\s*-\s*([A-Za-z][A-Za-z' -]{1,60}?)\s*[,.]/i) || [])[1] || '').trim() || null; nameUnsure = !!name; }
     // Transaction ID (cut at the next sentence: "N10003.Your" → "N10003").
     const idm = s.match(/(?:Financial Transaction I[Dd]|Transaction\s*I[Dd]|Trans\.?\s*I[Dd]|Txn\.?\s*I[Dd]|TID|Ref(?:erence)?)\s*[:#.]?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-]{3,})/i);
     let ref = null;
     if (idm) { const parts = idm[1].split('.'); const keep = []; for (const p of parts) { if (!p || !/\d/.test(p)) break; keep.push(p); } ref = (keep.join('.') || '').toUpperCase() || null; }
-    if (!ref) { const z = s.match(/\b(?:Txn|Trans|Transaction)\.?\s*I[Dd]\s*:\s*([A-Z]{6,14})\b/); if (z) ref = z[1]; } // Zamtel: "Txn ID: BBTGXXLP" // IDs are capitals; some phones show pop-ups in small letters
+    if (!ref) { const z = s.match(/\b(?:(?:Txn|Trans|Transaction)\.?\s*I[Dd]|Ref)\s*:\s*([A-Z]{6,14})\b/); if (z) ref = z[1]; } // Zamtel: "Txn ID: BBTGXXLP" // IDs are capitals; some phones show pop-ups in small letters
     const dt = s.match(/(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
     const date = dt ? (dt[1] ? `${dt[1]}-${dt[2]}-${dt[3]}` : `${dt[6]}-${String(dt[5]).padStart(2, '0')}-${String(dt[4]).padStart(2, '0')}`) : null;
-    return { amount, toName: name, toPhone: ph ? LH.cleanPhone(ph[0]) : null, ref, date };
+    return { amount, toName: name, nameUnsure, toPhone: ph ? LH.cleanPhone(ph[0]) : null, ref, date };
   };
   // A pop-up on the tenant's phone: only from MoMo / Airtel / Zamtel themselves.
   LH.readSentPopup = function (from, body) {
@@ -566,6 +571,10 @@
      Wording (made-up names and numbers):
        Airtel sent:     "You have sent Money to HAGGAI MUKONKA on 0763000333.Amount K10. Txn. ID : MP261210.1039.N10003…"
        MTN sent:        "You have transferred 1.00 ZMW to … at 2026-11-11 19:45:21 … Financial Transaction ID: 11000000001"
+       MTN sent, other network:    "Y'ello. Payment of ZMW 1.00 to AIRTEL NFS successful at 2026-12-17 22:03:07.Message:- RUTH TEMBO,Rent.… Financial Transaction ID: 11000000951"
+       Airtel sent, other network: also "Payment of ZMW 300.00 Till Number MNOWALLET NFS SETTLEMENT ACCOUNT.… TID : MP261217.2158.I60001", the same ID as its "You have sent Money to …"
+       Airtel sent, Airtel:        "Money sent to MARY BANDA on 770000222.Amount ZMW 1.00.… TID: PP261215.1526.I80002"
+       Zamtel sent (a draft, not yet seen on a phone): "You have sent ZMW 45.00 to JOHN PHIRI - 0977000111 (Airtel Money) on 17/12/2026 at 22:03. Fee: … Ref: …"
        Airtel received: "You have received ZMW 126.00 from 770000222 JOHN PHIRI.… TID: PP261116.1211.B10001."
        MTN received:    "Yello.You have received ZMW 1100.00 from Peter Zulu on your mobile money account at 2026-11-17 11:22:15…"
        MTN via NFS:     "Yello.You have received ZMW 30.00 from Airtel NFS - Ruth Tembo (XXXXXXX0333) … at 2026-12-13T13:40:44.830.
@@ -590,7 +599,10 @@
   LH.textNet = function (text, ref) {
     const s = String(text || '');
     if (/financial transaction id|momo from mtn/i.test(s)) return 'MTN'; // it may also say "from Airtel NFS"
-    if (/\bairtel\b/i.test(s) || /^[A-Z]{2}\d{6}\.\d{4}\./i.test(ref || '')) return 'Airtel';
+    if (/^[A-Z]{2}\d{6}\.\d{4}\./i.test(ref || '')) return 'Airtel';
+    // Zamtel names the network it went to, "… - 0977000111 (Airtel Money) on 17/12/2026 at 22:03": only Zamtel puts the date there.
+    if (/\byou have sent (?:ZMW|ZK|K)\s?[\d,.]+ to .{3,120}? on \d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b/i.test(s.replace(/\s+/g, ' '))) return 'Zamtel';
+    if (/\bairtel\b/i.test(s)) return 'Airtel';
     if (/\b(momo|mtn)\b|y\s?['’`]?\s?ello|financial transaction id/i.test(s)) return 'MTN';
     if (/zamtel|kwacha/i.test(s)) return 'Zamtel';
     return null;
@@ -602,7 +614,7 @@
     const sent = LH.parseSentSms(s);
     if (sent) {
       return { kind: 'sent', amount: sent.amount, ref: sent.ref, date: sent.date, time: LH.smsTime(s), net: LH.textNet(s, sent.ref),
-        toName: sent.toName, toPhone: sent.toPhone, toNet: sent.toPhone ? LH.network(sent.toPhone) : null };
+        toName: sent.toName, nameUnsure: sent.nameUnsure, toPhone: sent.toPhone, toNet: sent.toPhone ? LH.network(sent.toPhone) : null };
     }
     const nfs = /\bNFS\b|settlement/i.test(s);
     const got = LH.parseMoneySms(s.replace(/^y\s?['’`]?\s?ello(w)?\b[\s.,!:;-]*/i, '').replace(/^money received\b/i, 'received'))[0];

@@ -101,5 +101,15 @@ check('a scanned code is matched to its document', () => {
   assert.strictEqual(LH.readDocQr('https://example.com'), null);
 });
 
+check('wording typed by the landlord is used, tidied and fingerprinted', () => {
+  const c = LH.docContext(state, T('T1'), today), fields = answers(LH.docType('agreement'), c), o = { id: LH.docId(2026), type: 'agreement', fields, tenant: T('T1'), mode: 'print', today, at: 5 };
+  const first = LH.makeDocument(state, o), body = LH.cleanBody([{ h: ' Pets ' }, { p: '' }, { p: 'No pets.' }, { list: ['one', ' '] }, { kv: [{ k: 'Rent', v: 'K1' }, { k: '', v: '' }] }]);
+  assert.deepStrictEqual(body, [{ h: 'Pets' }, { p: 'No pets.' }, { list: ['one'] }, { kv: [{ k: 'Rent', v: 'K1' }] }]);
+  const d = LH.makeDocument(state, { ...o, title: 'House rules', body });
+  assert.strictEqual(d.title, 'House rules'); assert.deepStrictEqual(d.body, body); assert.notStrictEqual(d.hash, first.hash); assert.ok(LH.checkDocument(d)); assert.ok(LH.documentPdf(d).length > 500);
+  assert.deepStrictEqual(LH.cleanBody(first.body), first.body); // saving without changes changes nothing
+  assert.deepStrictEqual(LH.makeDocument(state, { ...o, fields: undefined, body }).body, body);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

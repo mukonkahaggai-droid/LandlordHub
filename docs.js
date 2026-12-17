@@ -236,18 +236,30 @@
     const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', b = new Uint8Array(6); crypto.getRandomValues(b);
     return `LHD-${year}-${Array.from(b, (x) => A[x % 32]).join('')}`;
   };
-  // o: { id, type, fields, tenant, mode: 'otp' | 'print', witness, replaces, at, today }
+  // o: { id, type, fields, tenant, mode: 'otp' | 'print', witness, replaces, at, today,
+  //      title and body when the landlord changed the wording (otherwise it is written from the fields) }
   LH.makeDocument = function (state, o) {
     const type = LH.docType(o.type), t = o.tenant, c = LH.docContext(state, t, o.today || LH.today()), L0 = state.landlord, tn = LH.currentTenancy(state, t) || {};
     const d = {
-      id: o.id, type: type.id, title: type.name, date: iso(c.today), tenantId: t.id, tenancyId: t.tenancyId || tn.id || '', propertyId: tn.propertyId || '',
+      id: o.id, type: type.id, title: o.title || type.name, date: iso(c.today), tenantId: t.id, tenancyId: t.tenancyId || tn.id || '', propertyId: tn.propertyId || '',
       from: { name: L0.name, business: L0.business || '', phone: LH.prettyPhone(L0.phone) }, to: { name: t.name, phone: LH.prettyPhone(t.phone), place: c.place },
-      body: JSON.parse(JSON.stringify(type.build(c, o.fields))), parties: type.sign === 'both' ? ['landlord', 'tenant'] : ['landlord'],
+      body: JSON.parse(JSON.stringify(o.body || type.build(c, o.fields))), parties: type.sign === 'both' ? ['landlord', 'tenant'] : ['landlord'],
       witness: o.witness && o.witness.name ? o.witness : null, mode: o.mode, createdAt: o.at || Date.now(), status: 'awaiting',
     };
     if (o.replaces) d.replaces = o.replaces;
     d.hash = LH.fingerprint('document', d);
     return d;
+  };
+  // Wording the landlord typed, made tidy: empty parts are left out.
+  LH.cleanBody = function (body) {
+    const s = (x, n) => String(x == null ? '' : x).replace(/\r\n?/g, '\n').trim().slice(0, n);
+    return (body || []).map((b) => {
+      if (b.p != null) return { p: s(b.p, 4000) };
+      if (b.h != null) return { h: s(b.h, 200) };
+      if (b.list) return { list: b.list.map((x) => s(x, 1000)).filter(Boolean) };
+      if (b.kv) return { kv: b.kv.map((x) => ({ k: s(x.k, 100), v: s(x.v, 500) })).filter((x) => x.k || x.v) };
+      return { table: { head: b.table.head, right: b.table.right || [], rows: b.table.rows.map((x) => ({ c: x.c.map((v) => s(v, 500)) })).filter((x) => x.c.some(Boolean)) } };
+    }).filter((b) => b.p || b.h || (b.list && b.list.length) || (b.kv && b.kv.length) || (b.table && b.table.rows.length));
   };
   LH.checkDocument = (d) => d.hash === LH.fingerprint('document', d);
   // The signature's own fingerprint: ties who signed, when and how to exactly this document (and its scanned pages).

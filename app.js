@@ -2948,15 +2948,15 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   function payReadHTML(text, d) {
     if (!text.trim()) return '';
     const m = LH.readMoneyText(text);
-    if (!m) return `<div class="banner warn">${icon('info', 'sm')}<span>We couldn't read this message. Check it's the one from MTN or Airtel, or fill in the details under <strong>Can't paste it?</strong></span></div>`;
+    if (!m) return `<div class="banner warn">${icon('info', 'sm')}<span>We couldn't read this message. Check it's the one from MTN, Airtel or Zamtel, or fill in the details under <strong>Can't paste it?</strong></span></div>`;
     if (m.kind === 'received') return `<div class="banner warn">${icon('info', 'sm')}<span>This is a message about money <strong>received</strong>. Paste the one about the money you <strong>sent</strong>.</span></div>`;
-    const wrongName = m.toName && d && (d.names || []).length && !LH.paidToLandlord(m, d.names);
+    const wrongName = m.toName && !m.nameUnsure && d && (d.names || []).length && !LH.paidToLandlord(m, d.names);
     return `<div class="pay-read card pad">
       <div class="small muted">We read:</div>
       <dl class="kv mt-s"><dt>Amount</dt><dd>${money(m.amount)}</dd>
         ${m.net ? `<dt>Paid with</dt><dd>${esc(LH.wallet(m.net))}</dd>` : ''}
         ${m.time || m.date ? `<dt>When</dt><dd>${esc(whenText(m.time || m.date))}</dd>` : ''}
-        ${m.toName ? `<dt>To</dt><dd>${esc(m.toName)}</dd>` : ''}
+        ${m.toName ? `<dt>${m.nameUnsure ? 'Name on it' : 'To'}</dt><dd>${esc(m.toName)}</dd>` : ''}
         ${m.ref ? `<dt>Transaction ID</dt><dd>${esc(m.ref)}</dd>` : ''}</dl>
       ${wrongName ? `<div class="banner warn">${icon('info', 'sm')}<span>This went to <strong>${esc(m.toName)}</strong>. Is that ${esc(d.to)}? If not, your landlord won't find this payment.</span></div>` : ''}
     </div>`;
@@ -2976,7 +2976,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const fromPhone = LH.cleanPhone(f.get('from') || '');
     if (!amount || amount <= 0 || amount >= 1e8) { form.querySelector('#pay-manual').open = true; return fail(sms ? "We couldn't find the amount in that message. Fill it in under <strong>Can't paste it?</strong>" : 'Paste the message you got, or fill in the amount you paid.'); }
     if (!sms && !when) { form.querySelector('#pay-manual').open = true; return fail('Say when you paid, so it can be found.'); }
-    if (when && new Date(when.replace(' ', 'T')).getTime() > Date.now() + 10 * 6e4) { form.querySelector('#pay-manual').open = true; return fail("That time hasn't come yet. Say when you paid."); }
+    // The networks write Zambian time, whatever this phone's clock is set to.
+    if (when && new Date(when.replace(' ', 'T') + (read && when === read.time ? ':00+02:00' : '')).getTime() > Date.now() + 10 * 6e4) { form.querySelector('#pay-manual').open = true; return fail("That time hasn't come yet. Say when you paid."); }
     if (fromPhone && !/^0\d{9}$/.test(fromPhone)) return fail('That phone number doesn\'t look right. It should be 10 digits, like 0971234567.');
     const done = (() => { try { return JSON.parse(localStorage.getItem(PAYSENT + code)) || []; } catch (e) { return []; } })();
     if (ref && done.includes(ref)) return fail('You already sent this payment. It is waiting for your landlord to confirm.');
@@ -4919,17 +4920,33 @@ We never sell your data or use it for adverts.</div>
      The landlord picks a template, the app fills it in, they check it and choose how to sign it: with a
      one-time code and their PIN, or on paper. A saved document is never edited: a new version replaces it. */
   const documents = () => (state.documents = state.documents || []);
-  const docStatus = (d) => (d.status === 'cancelled' ? ['', 'Cancelled'] : documents().some((x) => x.replaces === d.id && x.status === 'signed') ? ['', 'Replaced'] : d.status === 'signed' ? ['paid', 'Signed'] : ['partial', 'Awaiting signed copy']);
+  const docStatus = (d) => (d.status === 'cancelled' ? ['', documents().some((x) => x.replaces === d.id) ? 'Replaced' : 'Cancelled'] : documents().some((x) => x.replaces === d.id && x.status === 'signed') ? ['', 'Replaced'] : d.status === 'signed' ? ['paid', 'Signed'] : ['partial', 'Awaiting signed copy']);
+  // Sent means it went to the tenant (the delivery log says so). Until then a document can still be edited, unless it was signed by hand.
+  const docWasSent = (d) => (state.deliveries || []).some((x) => x.ref === d.id);
+  const canEditDoc = (d) => !docWasSent(d) && (d.status === 'awaiting' || (d.status === 'signed' && d.signed.how === 'otp')) && !documents().some((x) => x.replaces === d.id && x.status !== 'cancelled');
+  /* Drafts: not documents yet, so they have no fingerprint and can be changed freely. Kept on this phone only. */
+  const DRAFTS = 'landlordhub.docdrafts', draftOwner = () => (session && session.uid) || 'demo';
+  const allDrafts = () => { try { return JSON.parse(localStorage.getItem(DRAFTS)) || {}; } catch (e) { return {}; } };
+  const docDrafts = () => (allDrafts()[draftOwner()] || []).filter((x) => byId(state.tenants, x.tenantId) && LH.docType(x.type));
+  const putDrafts = (list) => { try { localStorage.setItem(DRAFTS, JSON.stringify({ ...allDrafts(), [draftOwner()]: list })); return true; } catch (e) { toast("There's no room on this phone to keep the draft"); return false; } };
+  const dropDraft = (id) => putDrafts(docDrafts().filter((x) => x.id !== id));
+  function keepDraft() {
+    if (!draft || !(draft.fields || draft.body)) return true;
+    const { id, tenantId, type, fields, title, body, witness, replaces } = draft;
+    return putDrafts([{ id, tenantId, type, fields, title, body, witness, replaces, at: Date.now() }, ...docDrafts().filter((x) => x.id !== id)]);
+  }
+  const draftRow = (x, named) => `<button class="row" data-action="docDraft" data-id="${esc(x.id)}"><span class="tile neutral">${icon('edit')}</span><div class="grow"><div class="title">${esc(x.title || LH.docType(x.type).name)}</div><div class="meta">${named ? esc(tenantName(x.tenantId)) + ' · ' : ''}Changed ${fmtDate(new Date(x.at))}</div><div class="mt-s"><span class="pill">Draft</span></div></div>${icon('chev', 'chev')}</button>`;
   const awaitingDocs = () => documents().filter((d) => d.status === 'awaiting');
   const docRow = (d, named) => { const [tone, label] = docStatus(d); return `<a class="row" href="#/document/${esc(d.id)}"><span class="tile">${icon('file')}</span><div class="grow"><div class="title">${esc(d.title)}</div><div class="meta">${named ? esc(d.to.name) + ' · ' : ''}${fmtDate(parse(d.date))}</div><div class="mt-s"><span class="pill ${tone}">${label}</span></div></div>${icon('chev', 'chev')}</a>`; };
   const newestDocs = (list) => [...list].sort((a, b) => b.createdAt - a.createdAt);
 
   L.documents = function (tid) {
     const t = tid && byId(state.tenants, tid), all = newestDocs(documents().filter((d) => !t || d.tenantId === t.id));
-    const wait = all.filter((d) => d.status === 'awaiting'), rest = all.filter((d) => d.status !== 'awaiting');
+    const wait = all.filter((d) => d.status === 'awaiting'), rest = all.filter((d) => d.status !== 'awaiting'), drafts = docDrafts().filter((d) => !t || d.tenantId === t.id);
     return `${head('Documents', { back: t ? 'tenant/' + t.id : 'more', sub: t ? esc(t.name) : 'Letters, agreements and receipts you can rely on', action: `<button class="btn primary sm" data-action="docNew" data-id="${esc(t ? t.id : '')}">${icon('plus', 'sm')}New</button>` })}
+      ${drafts.length ? `<section class="section"><div class="section-head"><h2>Drafts</h2></div><div class="list">${drafts.map((d) => draftRow(d, !t)).join('')}</div></section>` : ''}
       ${wait.length ? `<section class="section"><div class="section-head"><h2>Awaiting signed copy</h2></div><div class="list">${wait.map((d) => docRow(d, !t)).join('')}</div></section>` : ''}
-      ${rest.length || !wait.length ? `<section class="section">${wait.length ? '<div class="section-head"><h2>Finished</h2></div>' : ''}<div class="list">${rest.map((d) => docRow(d, !t)).join('') || `<div class="empty">${icon('file')}<div class="mt-s">No documents yet. Tap New to make a tenancy agreement, demand letter, statement and more.</div></div>`}</div></section>` : ''}`;
+      ${rest.length || !(wait.length || drafts.length) ? `<section class="section">${wait.length || drafts.length ? '<div class="section-head"><h2>Finished</h2></div>' : ''}<div class="list">${rest.map((d) => docRow(d, !t)).join('') || `<div class="empty">${icon('file')}<div class="mt-s">No documents yet. Tap New to make a tenancy agreement, demand letter, statement and more.</div></div>`}</div></section>` : ''}`;
   };
 
   function docBodyHTML(b) {
@@ -4962,6 +4979,7 @@ We never sell your data or use it for adverts.</div>
         <button class="btn block mt-s" data-action="docUpload" data-id="${esc(d.id)}">${icon('camera', 'sm')}Add the signed copy</button></div>` : ''}
       ${next ? `<div class="banner">${icon('info', 'sm')}<span>A newer version was made on ${fmtDate(parse(next.date))}. <a href="#/document/${esc(next.id)}">Open it</a></span></div>` : ''}
       ${old ? `<div class="banner">${icon('info', 'sm')}<span>This replaces an earlier version. <a href="#/document/${esc(old.id)}">See it</a></span></div>` : ''}
+      ${canEditDoc(d) && t ? `<button class="btn block mt" data-action="docReplace" data-id="${esc(d.id)}">${icon('edit', 'sm')}Edit</button><p class="small muted mt-s" style="text-align:center">You can edit it until you send it. ${wait ? 'If you already printed it, print the new one.' : 'You sign again after editing.'}</p>` : ''}
       <div class="mt">${docPaper(d)}</div>
       ${sealLine('document', d)}
       ${done ? `<div class="btn-row mt"><button class="btn primary" data-action="docSend" data-id="${esc(d.id)}">${icon('send', 'sm')}Send</button><button class="btn" data-action="docPdf" data-id="${esc(d.id)}">${icon('download', 'sm')}Save PDF</button></div>` : ''}
@@ -4973,7 +4991,7 @@ We never sell your data or use it for adverts.</div>
         ${d.witness ? `<dt>Witness</dt><dd>${esc(d.witness.name)}${d.witness.phone ? '<br>' + esc(d.witness.phone) : ''}${d.witness.address ? '<br>' + esc(d.witness.address) : ''}</dd>` : ''}
         <dt>Kept</dt><dd>${syncOn() ? 'Online and on this phone' : 'Only on this phone'}</dd></dl>
         ${syncOn() ? '' : '<div class="small muted mt-s">If this phone is lost, so is the document. Turn on “Your records online” under More to keep a copy online.</div>'}</div></section>
-      ${d.status !== 'cancelled' && t && !next ? `<section class="section"><div class="list"><button class="row" data-action="docReplace" data-id="${esc(d.id)}"><span class="tile neutral">${icon('copy')}</span><div class="grow"><div class="title">Make a new version</div><div class="meta">This one stays in your records</div></div>${icon('chev', 'chev')}</button>
+      ${d.status !== 'cancelled' && t && !next && (wait || !canEditDoc(d)) ? `<section class="section"><div class="list">${canEditDoc(d) ? '' : `<button class="row" data-action="docReplace" data-id="${esc(d.id)}"><span class="tile neutral">${icon('copy')}</span><div class="grow"><div class="title">Make a new version</div><div class="meta">${docWasSent(d) ? 'This one was sent, so it is locked' : 'This one is signed by hand, so it is locked'}</div></div>${icon('chev', 'chev')}</button>`}
         ${wait ? `<button class="row" data-action="docCancel" data-id="${esc(d.id)}"><span class="tile neutral">${icon('x')}</span><div class="grow"><div class="title">Cancel this document</div><div class="meta">It won't be signed</div></div></button>` : ''}</div></section>` : ''}`;
   };
 
@@ -5003,14 +5021,18 @@ We never sell your data or use it for adverts.</div>
       return `<label class="field"><span class="label">${esc(x.label)}${x.opt ? ' <span class="faint" style="font-weight:400">(optional)</span>' : ''}</span>${inp}</label>`;
     };
     openSheet(`${sheetHead(type.name)}<p class="small muted" style="margin:-4px 0 14px">For ${esc(t.name)}. Filled in from your records: change anything that isn't right.</p>
+      ${draft.body ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>You edited the wording. If you change anything here, the document is written again and those edits are lost.</span></div>` : ''}
       ${type.hint ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>${esc(type.hint)}</span></div>` : ''}
       <form data-form="docFields" novalidate autocomplete="off">${type.fields(c).map(box).join('')}<button class="btn primary block lg" type="submit">Check the document</button></form>`);
   }
-  const draftDoc = (mode, witness) => LH.makeDocument(state, { id: draft.id, type: draft.type, fields: draft.fields, tenant: byId(state.tenants, draft.tenantId), mode, witness, replaces: draft.replaces });
+  const draftDoc = (mode, witness) => LH.makeDocument(state, { id: draft.id, type: draft.type, fields: draft.fields, title: draft.title, body: draft.body, tenant: byId(state.tenants, draft.tenantId), mode, witness, replaces: draft.replaces });
   function docReviewSheet() {
     const type = LH.docType(draft.type), both = type.sign === 'both', w = draft.witness || {};
-    openSheet(`${sheetHead('Check it, then sign')}${docPaper(draftDoc('print', null), true)}
-      <button class="btn ghost block mt-s" data-action="docEdit">${icon('edit', 'sm')}Change something</button>
+    const stop = type.needs && type.needs(LH.docContext(state, byId(state.tenants, draft.tenantId), T()));
+    if (stop) return openSheet(`${sheetHead(type.name)}<p class="muted">${esc(stop)}</p><button class="btn ghost block mt" data-action="docDraftDrop" data-id="${esc(draft.id)}">Delete this draft</button>`);
+    keepDraft();
+    openSheet(`${sheetHead('Check it, then sign')}<p class="small muted" style="margin:-4px 0 14px">Saved as a draft. You can edit it until you send it.</p>${docPaper(draftDoc('print', null), true)}
+      <div class="btn-row mt"><button class="btn" data-action="docWords">Edit wording</button><button class="btn" data-action="docEdit">${draft.fields ? 'Edit details' : 'Fill in again'}</button></div>
       <form data-form="docSign" autocomplete="off">
         <details class="pay-manual" ${w.name ? 'open' : ''}><summary>Add a witness</summary>
           <label class="field"><span class="label">Witness's name</span><input class="input" name="wname" maxlength="80" value="${esc(w.name || '')}"></label>
@@ -5020,7 +5042,40 @@ We never sell your data or use it for adverts.</div>
         ${both ? '' : `<button class="btn primary block lg" type="button" data-action="docOtp">${icon('key', 'sm')}Sign in the app</button><div class="small muted mt-s" style="text-align:center">With a code sent to your phone, and your PIN</div>`}
         <button class="btn${both ? ' primary lg' : ' mt'} block" type="button" data-action="docPrint">${icon('file', 'sm')}Print and sign</button>
         ${both ? `<div class="small muted mt-s" style="text-align:center">You and ${esc(first(byId(state.tenants, draft.tenantId).name))} both sign this one, on paper</div>` : ''}
-      </form>`);
+      </form>
+      <div class="btn-row mt"><button class="btn ghost" data-action="docLater">Finish later</button><button class="btn ghost" data-action="docDraftDrop" data-id="${esc(draft.id)}">Delete this draft</button></div>`);
+  }
+  /* Editing the words themselves: every heading, paragraph, list and box. A statement's table stays as the records have it. */
+  function docWordsSheet(focus) {
+    const b = draft.edit, area = (i, v, label, n) => `<textarea class="input" name="b${i}" aria-label="${label}" maxlength="${n}" rows="${Math.min(9, Math.max(2, Math.ceil(v.length / 38) + (v.match(/\n/g) || []).length))}">${esc(v)}</textarea>`;
+    const part = (x, i) => {
+      const fixed = x.table && draft.type === 'statement';
+      const inner = x.p != null ? area(i, x.p, 'Paragraph', 4000)
+        : x.h != null ? `<input class="input doc-edit-h" name="b${i}" aria-label="Heading" maxlength="200" value="${esc(x.h)}">`
+        : x.list ? `${area(i, x.list.join('\n'), 'List', 8000)}<span class="help">One point on each line.</span>`
+        : x.kv ? x.kv.map((r, j) => `<div class="doc-edit-kv"><input class="input" name="b${i}k${j}" aria-label="Label" maxlength="100" value="${esc(r.k)}"><textarea class="input" name="b${i}v${j}" aria-label="${esc(r.k)}" maxlength="500" rows="${Math.min(4, Math.ceil(r.v.length / 22) || 1)}">${esc(r.v)}</textarea></div>`).join('')
+        : fixed ? '<div class="small muted">The table of payments comes from your records, so it can\'t be typed over. To change it, fix the payment itself.</div>'
+        : x.table.rows.map((r, j) => `<div class="doc-edit-kv">${r.c.map((v, k) => `<input class="input" name="b${i}r${j}c${k}" aria-label="${esc(x.table.head[k] || '')}" maxlength="500" value="${esc(v)}">`).join('')}</div>`).join('');
+      return `<div class="doc-edit" data-part="${i}">${inner}<div class="doc-edit-tools"><button type="button" class="link-btn" data-action="docPartAdd" data-i="${i}">Add a paragraph below</button>${fixed ? '' : `<button type="button" class="link-btn" data-action="docPartDrop" data-i="${i}">Remove</button>`}</div></div>`;
+    };
+    const keep = sheetRoot.querySelector('form[data-form="docWords"]'), box = keep && keep.closest('.sheet'), at = box ? box.scrollTop : 0;
+    (keep ? setSheet : openSheet)(`${sheetHead('Edit the wording')}<p class="small muted" style="margin:-4px 0 14px">Names, addresses and signature lines come from your records and are added for you.</p>
+      <form data-form="docWords" novalidate autocomplete="off">
+        <label class="field"><span class="label">Title</span><input class="input" name="title" maxlength="100" value="${esc(draft.editTitle)}"></label>
+        ${b.map(part).join('')}${b.length ? '' : '<button type="button" class="btn block" data-action="docPartAdd" data-i="-1">Add a paragraph</button>'}
+        <button class="btn primary block lg mt" type="submit">Save the wording</button></form>
+      <button class="btn ghost block mt-s" data-action="docReview">Back without saving</button>`);
+    if (keep) { const s = sheetRoot.querySelector('form[data-form="docWords"]').closest('.sheet'); if (s) s.scrollTop = at; }
+    if (focus != null) { const el = sheetRoot.querySelector(`[name="b${focus}"]`); if (el) el.focus(); }
+  }
+  function readWords() {
+    const form = sheetRoot.querySelector('form[data-form="docWords"]'); if (!form || !draft || !draft.edit) return false;
+    const f = new FormData(form), g = (k) => String(f.get(k) || '');
+    draft.editTitle = g('title');
+    draft.edit = draft.edit.map((x, i) => (x.p != null ? { p: g('b' + i) } : x.h != null ? { h: g('b' + i) } : x.list ? { list: g('b' + i).split('\n') }
+      : x.kv ? { kv: x.kv.map((r, j) => ({ k: g(`b${i}k${j}`), v: g(`b${i}v${j}`) })) }
+      : draft.type === 'statement' ? x : { table: { ...x.table, rows: x.table.rows.map((r, j) => ({ c: r.c.map((v, k) => g(`b${i}r${j}c${k}`)) })) } }));
+    return true;
   }
   function readWitness(form) {
     const f = new FormData(form), name = String(f.get('wname') || '').trim(), phone = String(f.get('wphone') || '').trim(), address = String(f.get('waddress') || '').trim();
@@ -5034,7 +5089,10 @@ We never sell your data or use it for adverts.</div>
     list.push({ id: d.id, documentId: d.id, title: d.title, tenantId: d.tenantId, hash: d.hash, signature: s.hash, how: s.how, by: s.by, phone: s.phone || '', date: iso(new Date(s.at)), at: s.at, demo: !!s.demo,
       witness: d.witness ? d.witness.name : '', files: (s.files || []).map((x) => x.hash) });
   }
-  function docSaved(d, msg) { draft = null; save(); closeSheet(); go('document/' + d.id); render(); toast(msg); }
+  function docSaved(d, msg) {
+    // Edited before it was sent: the paper copy it replaces can't be signed any more.
+    const old = d.replaces && byId(documents(), d.replaces); if (old && old.status === 'awaiting') old.status = 'cancelled';
+    dropDraft(d.id); draft = null; save(); closeSheet(); go('document/' + d.id); render(); toast(msg); }
 
   // Sign in the app: a one-time code to the landlord's own number, and their PIN.
   async function docOtpSheet() {
@@ -5060,7 +5118,7 @@ We never sell your data or use it for adverts.</div>
   let filesDb = null;
   const openFiles = () => (filesDb = filesDb || new Promise((ok, no) => { const r = indexedDB.open('landlordhub-files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => { filesDb = null; no(r.error); }; }));
   const fileStore = async (mode, fn) => { const db = await openFiles(); return new Promise((ok, no) => { const tx = db.transaction('files', mode), q = fn(tx.objectStore('files')); tx.oncomplete = () => ok(q && q.result); tx.onerror = tx.onabort = () => no(tx.error); }); };
-  const clearFiles = () => fileStore('readwrite', (s) => s.clear()).catch(() => {});
+  const clearFiles = () => { putDrafts([]); return fileStore('readwrite', (s) => s.clear()).catch(() => {}); };
   // Sends pages that aren't online yet. Safe to call again: a page online can't be overwritten.
   let sendingFiles = false;
   async function sendFiles() {
@@ -5132,7 +5190,7 @@ We never sell your data or use it for adverts.</div>
   }
   function docSendSheet(d) {
     const t = byId(state.tenants, d.tenantId); if (!t || d.status !== 'signed') return;
-    openSheet(`${sheetHead(`Send to ${first(t.name)}`)}<p class="small muted" style="margin:-4px 0 14px">Each time you send it, the date, time and ${LH.prettyPhone(t.phone)} are added to the proof of delivery.</p>
+    openSheet(`${sheetHead(`Send to ${first(t.name)}`)}<p class="small muted" style="margin:-4px 0 14px">Each time you send it, the date, time and ${LH.prettyPhone(t.phone)} are added to the proof of delivery.${docWasSent(d) ? '' : ' Once you send it, it can\'t be edited.'}</p>
       <button class="btn primary block lg" data-action="docShare" data-id="${esc(d.id)}">${icon('file', 'sm')}Share the PDF</button>
       <a class="btn block mt-s" href="${esc(LH.waLink(t.phone, docText(d)))}" target="_blank" rel="noopener" data-after="docsent" data-ch="whatsapp" data-id="${esc(d.id)}">${icon('chat', 'sm')}Send the words by WhatsApp</a>
       ${d.signed.files && d.signed.files.length ? '<p class="small muted mt">The PDF and the message don\'t show the ink signatures. To send those, open a page under “Signed copy” and share it.</p>' : ''}`);
@@ -5155,8 +5213,14 @@ We never sell your data or use it for adverts.</div>
     docFor: (d) => docTypeSheet(d.id),
     docType: (d) => { if (!draft || !LH.docType(d.type)) return; draft = { tenantId: draft.tenantId, type: d.type, id: LH.docId(T().getFullYear()) }; docFormSheet(); },
     docEdit: () => draft && docFormSheet(),
+    docDraft: (d) => { const x = docDrafts().find((y) => y.id === d.id); if (!x) return; draft = { ...x }; docReviewSheet(); },
+    docDraftDrop: (d) => { dropDraft(d.id); draft = null; closeSheet(); render(); toast('Draft deleted'); },
+    docLater: (d, el) => { const f = el.closest('.sheet') && el.closest('.sheet').querySelector('form[data-form="docSign"]'); if (!draft || (f && !readWitness(f)) || !keepDraft()) return; const t = draft.tenantId; draft = null; closeSheet(); go('documents/' + t); render(); toast('Saved as a draft'); },
+    docWords: (d, el) => { const f = el.closest('.sheet') && el.closest('.sheet').querySelector('form[data-form="docSign"]'); if (!draft || (f && !readWitness(f))) return; const x = draftDoc('print', null); draft.edit = x.body; draft.editTitle = x.title; docWordsSheet(); },
+    docPartAdd: (d) => { if (!readWords()) return; const i = Number(d.i) + 1; draft.edit.splice(i, 0, { p: '' }); docWordsSheet(i); },
+    docPartDrop: (d) => { if (!readWords()) return; draft.edit.splice(Number(d.i), 1); docWordsSheet(); },
     docReview: () => draft && docReviewSheet(),
-    docReplace: (d) => { const o = byId(documents(), d.id); if (!o) return; draft = { tenantId: o.tenantId, type: o.type, id: LH.docId(T().getFullYear()), replaces: o.id, witness: o.witness }; docFormSheet(); },
+    docReplace: (d) => { const o = byId(documents(), d.id); if (!o) return; draft = { tenantId: o.tenantId, type: o.type, id: LH.docId(T().getFullYear()), replaces: o.id, witness: o.witness, title: o.title, body: JSON.parse(JSON.stringify(o.body)) }; const had = docDrafts().find((x) => x.replaces === o.id); if (had) draft = { ...had }; docReviewSheet(); },
     docOtp: (d, el) => { if (!draft || !readWitness(el.closest('form'))) return; if (draft.witness) return toast('A witness signs by hand. Choose “Print and sign”, or clear the name.'); docOtpSheet(); },
     docPrint: (d, el) => {
       if (!draft || !readWitness(el.closest('form'))) return;
@@ -5216,11 +5280,21 @@ We never sell your data or use it for adverts.</div>
       if (!draft) return;
       const type = LH.docType(draft.type), c = LH.docContext(state, byId(state.tenants, draft.tenantId), T()), v = {};
       type.fields(c).forEach((x) => { v[x.k] = String(f.get(x.k) || '').trim().slice(0, 2000); });
-      draft.fields = v;
       const wrong = LH.docProblem(type, c, v); if (wrong) return toast(wrong);
+      // New details write the document again, so wording typed by hand is only kept when nothing here changed.
+      if (draft.body && JSON.stringify(draft.fields) !== JSON.stringify(v)) { delete draft.body; delete draft.title; toast('Written again with the new details'); }
+      draft.fields = v;
       docReviewSheet();
     },
     docSign: () => {},
+    docWords: () => {
+      if (!readWords()) return;
+      const body = LH.cleanBody(draft.edit), title = draft.editTitle.trim().slice(0, 100);
+      if (!title) return toast('Write a title');
+      if (!body.length) return toast('Write something in the document');
+      draft.body = body; draft.title = title; delete draft.edit; delete draft.editTitle;
+      docReviewSheet(); toast('Wording saved');
+    },
     docOtp: async (f) => {
       const s = draft && draft.sign; if (!s || s.busy) return;
       s.busy = true;
