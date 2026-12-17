@@ -1082,3 +1082,35 @@ body.locked #app, body.locked #sheet-root { visibility: hidden; }
 fieldset.field { border: 0; padding: 0; margin-inline: 0; min-width: 0; }
 fieldset.field legend { padding: 0; }
 #remind-own { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+
+/* ---------- Fingerprints, proof of delivery and documents ---------- */
+.seal { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 0 2px; font-size: calc(13px * var(--ts)); color: var(--muted); }
+.seal svg { color: var(--paid); margin-top: 1px; }
+.seal.bad { color: var(--overdue); font-weight: 650; }
+.seal.bad svg { color: var(--overdue); }
+.r-stamp.off { color: var(--overdue); border-color: var(--overdue); font-size: calc(12px * var(--ts)); letter-spacing: 0.08em; }
+.proof + .proof { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.proof-line { display: flex; gap: 8px; margin-top: 8px; font-size: calc(14px * var(--ts)); line-height: 1.4; }
+.proof-line svg { color: var(--accent); margin-top: 2px; flex: none; }
+.steps { margin: 10px 0 0; padding-left: 20px; display: grid; gap: 6px; color: var(--muted); font-size: calc(14.5px * var(--ts)); }
+.paper p { margin: 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.paper h2 { font: 800 calc(20px * var(--ts))/1.2 var(--font-display); margin: 16px 0 2px; color: var(--ink); }
+.paper h3 { font: 750 calc(15px * var(--ts))/1.3 var(--font-display); margin: 18px 0 0; color: var(--ink); overflow-wrap: anywhere; }
+.paper ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px; }
+.paper-head { padding: 4px 0 10px; border-bottom: 2px solid #9a2c48; color: var(--ink-2); }
+.paper-from { font: 800 calc(17px * var(--ts))/1.25 var(--font-display); color: #9a2c48; }
+.paper .table-wrap { margin-top: 12px; }
+.paper-t { width: 100%; border-collapse: collapse; font-size: calc(12.5px * var(--ts)); font-variant-numeric: tabular-nums; }
+.paper-t th { text-align: left; color: var(--ink-2); font-weight: 700; }
+.paper-t th, .paper-t td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.paper-t .r { text-align: right; padding: 7px 0 7px 8px; white-space: nowrap; }
+.paper-signed { margin-top: 20px; padding-left: 12px; border-left: 3px solid #9a2c48; }
+.paper-signed .sample { color: #c2410c; }
+.paper-lines { margin-top: 12px; display: grid; gap: 6px; font-weight: 650; }
+.paper-lines i { display: block; height: 38px; margin-bottom: 4px; border-bottom: 1px solid var(--ink); max-width: 260px; }
+.scan-pages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; text-align: center; }
+.scan-page img, .scan-pdf { display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 10px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); margin-bottom: 8px; }
+.scan-full { display: block; width: 100%; border-radius: 10px; margin-top: 12px; }
+.btn.wait { opacity: .6; }
+label.btn { position: relative; }
+label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }

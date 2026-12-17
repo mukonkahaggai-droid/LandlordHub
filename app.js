@@ -29,7 +29,7 @@
     if (!Array.isArray(state.deductions)) { state.deductions = LH.seedDeductions(state, LH.today()); save(); }
     // Rooms and tenancies were added later: older saved data is moved over (nothing is lost).
     let sess0 = null; try { sess0 = JSON.parse(localStorage.getItem(SKEY)); } catch (e) {}
-    if (!(sess0 && sess0.member) && LH.migrate(state)) saveLocal();
+    if (!(sess0 && sess0.member)) { const moved = LH.migrate(state), sealed = LH.sealRecords(state); if (moved || sealed) saveLocal(); }
     // Messages were added later: start with a couple of sample replies.
     if (!Array.isArray(state.messages)) { state.messages = LH.seedMessages(state, LH.today()); save(); }
     try { session = JSON.parse(localStorage.getItem(SKEY)); } catch (e) { session = null; }
@@ -38,7 +38,8 @@
   // Saves on this device and, when syncing is on, sends what changed online (see sync.js).
   function save() {
     // Rooms, tenancies and payment links stay complete (a tenant's or caretaker's phone only holds their share).
-    if (!(session && session.member)) LH.migrate(state);
+    // Confirmed payments and notices get their fingerprint here, and are never changed afterwards.
+    if (!(session && session.member)) { LH.migrate(state); LH.sealRecords(state); }
     saveLocal(); if (syncOn()) window.LHSync.push();
     if (window.LHNative && window.LHNative.notify) scheduleRentNotes(); // a payment may cancel a reminder
   }
@@ -70,6 +71,7 @@
   function startSync() {
     if (!syncAllowed()) return;
     setTimeout(() => topUpReceipts(), 1500);
+    setTimeout(() => sendFiles(), 6000); // signed copies not online yet
     window.LHSync.start(session.uid, {
       get: () => state,
       changed: onRemoteChange,
@@ -401,6 +403,7 @@
         const n = m.about && m.about !== 'rent' ? byId(state.notices, m.about) : null;
         add('msg:' + m.id, 'chat', `${t.name}: ${snippet(m.text, 60)}`, m.promise ? `Will pay on ${fmtDay(parse(m.promise))}` : n ? `Reply to “${n.title}”` : `Message · ${fmtDay(parse(m.date))}`, 'tenant/' + t.id);
       });
+      awaitingDocs().forEach((d) => add('doc:' + d.id, 'file', `Awaiting signed copy: ${d.title}`, `${d.to.name} · made ${fmtDay(parse(d.date))}`, 'document/' + d.id));
     } else if (session.role === 'caretaker') {
       late(careTenants()).forEach(({ t, a }) => add(`late:${t.id}:${iso(a.dueDate)}`, 'clock', `${t.name} is ${a.daysLate} day${a.daysLate === 1 ? '' : 's'} late`, `${money(a.overdue)} late · ${where(t)}`, 'tenants', 'warn'));
     } else {
@@ -461,9 +464,10 @@
       app.innerHTML = `<div class="auth"><div class="auth-box"><div class="logo auth-logo" role="img" aria-label="Landlord Hub"></div><h1>Nothing to show yet</h1><p class="lede">${session.role === 'tenant' ? "Your landlord's records don't list you as a tenant at the moment." : "You're not a caretaker for any property at the moment."} If that's wrong, ask your landlord to check your phone number.</p><button class="btn block mt" data-action="logout">Log out</button></div></div>`;
       return;
     }
+    noteArrivals();
     const views = { landlord: L, tenant: TN, caretaker: C }[session.role];
     const view = views[a] || views.home;
-    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', reminders: TOP_ROUTE[session.role], activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', helper: 'home', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
+    const active = NAV[session.role].some((n) => n[0] === a) ? a : ({ tenant: 'tenants', property: 'properties', collections: 'home', payments: 'home', reports: 'more', requests: 'more', caretakers: 'more', documents: 'more', document: 'more', reminders: TOP_ROUTE[session.role], activity: session.role === 'landlord' ? 'more' : 'activity', privacy: 'more', messages: 'more', helper: 'home', reference: session.role === 'landlord' ? 'tenants' : 'home' }[a] || 'home');
     app.innerHTML = shell(view(b), active);
     const r = location.hash;
     if (r !== lastRoute) {
@@ -607,10 +611,11 @@
     </a>`;
   }
   function paymentRow(p, o = {}) {
-    const t = byId(state.tenants, p.tenantId);
+    const t = byId(state.tenants, p.tenantId), fix = p.kind === 'correction', fixed = !fix && LH.correctionOf(state, p.id);
+    if (fix) return `<button class="row" data-action="receipt" data-id="${esc(p.id)}"><span class="tile neutral">${icon('edit')}</span><div class="grow"><div class="title">Correction${o.self ? '' : ' · ' + esc(t ? t.name : 'Tenant')}</div><div class="meta">Receipt ${esc(String(p.receipt || '').replace(/-C$/, ''))} · ${esc(p.reason || '')}</div></div><div class="end"><span class="amount" style="font-weight:700">${money(p.amount)}</span></div></button>`;
     return `<button class="row" data-action="receipt" data-id="${esc(p.id)}">
       <span class="tile neutral">${icon(p.method === 'Cash' ? 'cash' : 'wallet')}</span>
-      <div class="grow"><div class="title">${o.self ? esc(p.method) : esc(t ? t.name : 'Tenant')}</div><div class="meta">${fmtDay(parse(p.date))} · ${o.self ? esc(p.receipt || '') : esc(p.method)}${p.by === 'caretaker' && !o.self ? ' · by ' + esc(first(p.byName)) : ''}</div>${o.receiptNo && p.receipt ? `<div class="meta">Receipt ${esc(p.receipt)}</div>` : ''}</div>
+      <div class="grow"><div class="title">${o.self ? esc(p.method) : esc(t ? t.name : 'Tenant')}</div><div class="meta">${fmtDay(parse(p.date))} · ${o.self ? esc(p.receipt || '') : esc(p.method)}${p.by === 'caretaker' && !o.self ? ' · by ' + esc(first(p.byName)) : ''}</div>${o.receiptNo && p.receipt ? `<div class="meta">Receipt ${esc(p.receipt)}</div>` : ''}${fixed ? '<div class="meta link-wait">Corrected</div>' : ''}</div>
       <div class="end"><span class="amount" style="font-weight:700">${money(p.amount)}</span>${o.receiptNo ? '<span class="small" style="color:var(--accent);font-weight:650">View receipt</span>' : ''}</div>
     </button>`;
   }
@@ -773,6 +778,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       toRemind.length && `<button class="todo-item" data-action="remindDue">${toRemind.length} reminder${toRemind.length === 1 ? '' : 's'} to send</button>`,
       newReq && `<a class="todo-item" href="#/requests">${newReq} new repair${newReq === 1 ? '' : 's'}</a>`,
       newFromTenants().length && `<a class="todo-item" href="#/messages">${newFromTenants().length} new message${newFromTenants().length === 1 ? '' : 's'}</a>`,
+      awaitingDocs().length && `<a class="todo-item" href="#/documents">${awaitingDocs().length} document${awaitingDocs().length === 1 ? '' : 's'} to sign</a>`,
     ].filter(Boolean);
 
     return `${head(`${greet}, ${first(state.landlord.name)}`, { sub: LH.fmtLong(t), action: `<button class="btn primary sm hide-mob" data-action="recordPayment">${icon('plus', 'sm')}Record payment</button>` })}
@@ -796,6 +802,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
             ['button', 'data-action="jump" data-to="sec-attention"', 'clock', 'Who has not paid', overdue.length ? `${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late · ${money(overdueSum)}` : 'Everyone has paid', overdue.length ? 'warn' : ''],
             ['button', 'data-action="helper" data-flow="remind"', 'bell', 'Send reminders', overdue.length ? `${overdue.length} late · choose who gets a WhatsApp or SMS` : 'Remind tenants who owe rent'],
             ['button', 'data-action="newNotice"', 'notice', 'Send a notice', 'Tell tenants about water, power or rent'],
+            ['a', 'href="#/documents"', 'file', 'Documents', awaitingDocs().length ? `${awaitingDocs().length} waiting for a signed copy` : 'Agreements, receipts, demand letters and notices to sign'],
             ['a', 'href="#/tenants"', 'users', 'My tenants', `${activeTenants().length} tenants · phone numbers and balances`],
             ['a', 'href="#/properties"', 'building', 'My properties', `${liveProps().length} propert${liveProps().length === 1 ? 'y' : 'ies'} · houses, rooms, shops and rent`],
             ['a', 'href="#/reports"', 'file', 'Reports for tax (ZRA)', 'Income by month and property'],
@@ -854,8 +861,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const monthLabel = (k) => `${LH.MONTHS_LONG[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}`;
     return `${head('Payments and receipts', { back: 'home', sub: 'Tap a payment to see, share or save its receipt' })}
       <div class="stats two raised">
-        <div class="card stat hero"><div class="label">This month</div><div class="value">${money(sum(thisMonth, (p) => p.amount))}</div><div class="hint">${thisMonth.length} payment${thisMonth.length === 1 ? '' : 's'}</div></div>
-        <div class="card stat"><div class="label">All receipts</div><div class="value">${pays.length}</div><div class="hint">${money(sum(pays, (p) => p.amount))} in total</div></div>
+        <div class="card stat hero"><div class="label">This month</div><div class="value">${money(sum(thisMonth, (p) => p.amount))}</div><div class="hint">${LH.standing(thisMonth).length} payment${LH.standing(thisMonth).length === 1 ? '' : 's'}</div></div>
+        <div class="card stat"><div class="label">All receipts</div><div class="value">${LH.standing(pays).length}</div><div class="hint">${money(sum(pays, (p) => p.amount))} in total</div></div>
       </div>
       ${pending.length ? `<div class="banner">${icon('clock', 'sm')}<span>${pending.length} payment${pending.length === 1 ? ' is' : 's are'} waiting for you to confirm. A receipt is made once you confirm. <a href="#/home">Go to confirm</a></span></div>` : ''}
       ${groups.map((g) => `<section class="section"><div class="section-head"><h2>${monthLabel(g.key)}</h2><span class="small muted num">${money(sum(g.items, (p) => p.amount))}</span></div>
@@ -905,7 +912,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const waiting = state.payments.filter((p) => p.tenantId === t.id && p.status === 'pending');
     const entries = [
       ...a.periods.map((p) => ({ date: p.due, label: `${u.period === 'term' ? '' : 'Rent · '}${p.label}${LH.tenanciesOf(state, t).length > 1 && p.space ? ` · ${p.space}` : ''}`, amount: p.amount, kind: 'charge' })),
-      ...a.payments.map((p) => ({ date: parse(p.date), label: `${p.method}${p.ref ? ' · ' + p.ref : ''}`, amount: -p.amount, kind: 'pay', id: p.id })),
+      ...a.payments.map((p) => ({ date: parse(p.date), label: `${p.method}${p.ref ? ' · ' + p.ref : ''}`, amount: -p.amount, kind: 'pay', id: p.id, fix: p.kind === 'correction', fixed: !!LH.correctionOf(state, p.id) })),
     ].sort((x, y) => x.date - y.date || (x.kind === 'charge' ? -1 : 1));
     let run = 0;
     entries.forEach((e) => { run += e.amount; e.bal = run; });
@@ -940,8 +947,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       ${waiting.length ? `<section class="section"><div class="section-head"><h2>Waiting for you to confirm</h2></div><div class="list">${waiting.map(pendingRow).join('')}</div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Ledger</h2><span class="small faint">Newest first</span></div>
         <div class="list ledger">${shown.map((e) => `<${e.id ? `button data-action="receipt" data-id="${esc(e.id)}"` : 'div'} class="row${e.id ? '' : ' static'}">
-            <div class="grow"><div class="title" style="font-weight:${e.kind === 'pay' ? 560 : 500}">${e.kind === 'pay' ? 'Payment received' : esc(e.label)}</div><div class="meta">${fmtDate(e.date)}${e.kind === 'pay' ? ' · ' + esc(e.label) : ''}</div></div>
-            <div class="end"><span class="amount ${e.kind === 'pay' ? 'credit' : ''}" style="font-weight:600">${e.kind === 'pay' ? '+' + money(-e.amount) : money(e.amount)}</span><span class="bal num">${e.bal < 0 ? money(-e.bal) + ' credit' : 'Bal ' + money(e.bal)}</span></div>
+            <div class="grow"><div class="title" style="font-weight:${e.kind === 'pay' ? 560 : 500}">${e.fix ? 'Correction' : e.kind === 'pay' ? `Payment received${e.fixed ? ' (corrected)' : ''}` : esc(e.label)}</div><div class="meta">${fmtDate(e.date)}${e.kind === 'pay' ? ' · ' + esc(e.label) : ''}</div></div>
+            <div class="end"><span class="amount ${e.kind === 'pay' && !e.fix ? 'credit' : ''}" style="font-weight:600">${e.kind === 'pay' && !e.fix ? '+' + money(-e.amount) : money(e.amount)}</span><span class="bal num">${e.bal < 0 ? money(-e.bal) + ' credit' : 'Bal ' + money(e.bal)}</span></div>
           </${e.id ? 'button' : 'div'}>`).join('')}
         </div>
         ${entries.length > 12 ? `<div class="small faint mt-s" style="padding:0 2px">Showing the latest 12 of ${entries.length} entries.</div>` : ''}
@@ -975,6 +982,10 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <a class="btn sm" href="${LH.waLink(t.phone, `Dear ${t.name},\n\n`)}" target="_blank" rel="noopener">${icon('chat', 'sm')}WhatsApp</a>
         </div>
         <button class="btn block mt-s" data-action="editTenant" data-id="${esc(t.id)}">${icon('edit', 'sm')}Edit details</button></div>
+      </section>
+      <section class="section"><div class="section-head"><h2>Documents</h2><a href="#/documents/${esc(t.id)}">See all</a></div>
+        <div class="list">${newestDocs(documents().filter((x) => x.tenantId === t.id)).slice(0, 3).map((x) => docRow(x)).join('') || '<div class="empty">No documents yet.</div>'}</div>
+        <button class="btn block mt-s" data-action="docNew" data-id="${esc(t.id)}">${icon('plus', 'sm')}New document</button>
       </section>
       <section class="section"><div class="section-head"><h2>Repairs</h2></div>
         <div class="list">${reqs.length ? reqs.map(requestRow).join('') : '<div class="empty">No repair requests.</div>'}</div>
@@ -1134,6 +1145,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       <div class="list mt">
         ${item('reports', 'chart', 'Reports & ZRA summary', 'Income by month and property')}
         ${item('messages', 'chat', 'Messages from tenants', newFromTenants().length ? `${newFromTenants().length} new` : 'Replies to notices and reminders')}
+        ${item('documents', 'file', 'Documents', awaitingDocs().length ? `${awaitingDocs().length} waiting for a signed copy` : 'Make, sign and keep letters and agreements')}
         ${item('requests', 'tool', 'Repairs', `${state.requests.filter((r) => r.status !== 'done').length} open`)}
         ${item('reminders', 'bell', 'Rent reminders', rentNotesOn() ? 'On: your phone reminds you when rent is due or late' : 'Get reminded when rent is due or late')}
         ${item('caretakers', 'key', 'Caretakers', `${state.caretakers.length} caretaker${state.caretakers.length === 1 ? '' : 's'}`)}
@@ -1843,7 +1855,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   L.activity = function () {
     const ev = [
-      ...state.payments.filter((p) => p.status !== 'rejected').map((p) => {
+      ...state.payments.filter((p) => p.status !== 'rejected' && p.kind !== 'correction').map((p) => {
         const t = byId(state.tenants, p.tenantId);
         const name = t ? t.name : 'a past tenant', who = p.by === 'tenant' ? name : p.byName || 'Landlord Hub';
         const text = p.status === 'pending' ? `${name} reported paying ${money(p.amount)} (${p.method}) — waiting for confirmation`
@@ -1950,7 +1962,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   TN.reference = function () { return referenceView(myTenant(), 'home'); };
   TN.receipts = function () {
     const t = myTenant(), a = acct(t);
-    return `${head('Receipts', { sub: `${a.payments.length} payments · ${money(a.paid)} in total` })}
+    return `${head('Receipts', { sub: `${LH.standing(a.payments).length} payments · ${money(a.paid)} in total` })}
       <div class="list">${[...a.payments].reverse().map((x) => paymentRow(x, { self: true })).join('') || '<div class="empty">No payments yet.</div>'}</div>`;
   };
   TN.notices = function () {
@@ -1974,7 +1986,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   C.home = function () {
     const c = myCare(), t = T();
-    const mine = state.payments.filter((p) => p.by === 'caretaker' && p.byName === c.name && p.status === 'confirmed');
+    const mine = LH.standing(state.payments).filter((p) => p.by === 'caretaker' && p.byName === c.name && p.status === 'confirmed');
     const today = sum(mine.filter((p) => p.date === iso(t)), (p) => p.amount);
     const month = sum(mine.filter((p) => parse(p.date).getMonth() === t.getMonth() && parse(p.date).getFullYear() === t.getFullYear()), (p) => p.amount);
     const late = careTenants().map((x) => ({ t: x, a: acct(x) })).filter((s) => s.a.balance > 0).sort((x, y) => y.a.daysLate - x.a.daysLate);
@@ -2558,7 +2570,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
 
   function receiptSheet(id) {
     const p = byId(state.payments, id); if (!p) return;
+    if (p.kind === 'correction') return correctionSheet(p);
     const t = byId(state.tenants, p.tenantId); if (!t) return toast('This tenant is no longer in your records');
+    const fixed = LH.correctionOf(state, p.id);
     const u = placeOfPayment(p), a = acct(t);
     const text = `OFFICIAL RECEIPT ${p.receipt}\n\nReceived from: ${t.name}\nAmount: ${money(p.amount)}\nFor: Rent – ${u.label}, ${propOf(u).name}\nDate paid: ${LH.fmtFormal(parse(p.date))}\nPayment method: ${p.method}${p.ref ? ' (Ref: ' + p.ref + ')' : ''}\nBalance outstanding: ${money(Math.max(0, a.balance))}\n\n${signoffFor(t)}\nIssued via Landlord Hub`;
     const L0 = state.landlord, prop = propOf(u);
@@ -2566,6 +2580,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     // A one-page, standard receipt: issuer, receipt number and date, payer, amount in figures and words,
     // payment details, balance, a PAID stamp and a signature line, over a faint Landlord Hub watermark.
     openSheet(`${sheetHead('Receipt')}
+      ${fixed ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>This receipt was corrected${fixed.at ? ` on ${LH.stampTime(fixed.at)}` : ''}: ${esc(fixed.reason || '')}. <button class="link-btn" data-action="receipt" data-id="${esc(fixed.id)}">See the correction</button></span></div>` : ''}
       <article class="receipt doc" aria-label="Receipt ${esc(p.receipt || '')}">
         <div class="r-watermark" aria-hidden="true"></div>
         <header class="r-head">
@@ -2580,7 +2595,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <div class="r-cap">Amount received</div>
           <div class="r-amount num">${money(p.amount)}</div>
           <div class="r-words">${esc(amountInWords(p.amount))}</div>
-          <div class="r-stamp" aria-hidden="true">Paid</div>
+          <div class="r-stamp${fixed ? ' off' : ''}">${fixed ? 'Corrected' : 'Paid'}</div>
         </div>
         <table class="r-table">
           <tr><th scope="row">Payment for</th><td>Rent · ${esc(u.label)}</td></tr>
@@ -2592,10 +2607,12 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         </table>
         <footer class="r-foot">
           <div class="r-sign"><div class="r-sign-line">${esc(L0.name)}</div><div class="r-cap">Landlord</div></div>
-          <p>Thank you for your payment. Keep this receipt as proof of payment.<br>Made with Landlord Hub · Receipt ${esc(p.receipt || '')}</p>
+          <p>Thank you for your payment. Keep this receipt as proof of payment.<br>Made with Landlord Hub · Receipt ${esc(p.receipt || '')}${p.seal ? `<br>Fingerprint <span class="num">${LH.shortPrint(p.seal)}</span>` : ''}</p>
         </footer>
       </article>
-      <div class="btn-row mt"><a class="btn" href="${LH.waLink(session.role === 'tenant' ? state.landlord.phone : t.phone, text)}" target="_blank" rel="noopener">${icon('chat', 'sm')}Share</a><button class="btn" data-action="print">${icon('download', 'sm')}Save PDF</button></div>`);
+      <div class="btn-row mt"><a class="btn" href="${LH.waLink(session.role === 'tenant' ? state.landlord.phone : t.phone, text)}" target="_blank" rel="noopener">${icon('chat', 'sm')}Share</a><button class="btn" data-action="print">${icon('download', 'sm')}Save PDF</button></div>
+      ${sealLine('payment', p)}
+      ${session.role === 'landlord' && p.status === 'confirmed' && !fixed ? `<button class="btn ghost block mt-s" data-action="fixPayment" data-id="${esc(p.id)}">${icon('edit', 'sm')}Fix a mistake</button>` : ''}`);
   }
 
   function remindSheet(ids) {
@@ -3017,7 +3034,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return LH.findTenantSms({ amounts: [p.amount, p.per], phones: [t.phone, ...(t.lines || [])].filter(Boolean), names: [t.name, t.momoName].filter(Boolean),
       skip: (g) => alreadySms(g) || other(tenantByLine(g.phone && LH.cleanPhone(g.phone))) || (!g.phone && other(tenantByName(g.name))) }, all, 3);
   }
-  const alreadySms = (g) => state.payments.some((x) => x.status === 'confirmed' && refTaken(x, g.ref));
+  const alreadySms = (g) => LH.standing(state.payments).some((x) => x.status === 'confirmed' && refTaken(x, g.ref));
   function recordFoundSms(tid, m) {
     if (alreadySms(m.got)) return toast('This message is already recorded');
     const t = byId(state.tenants, tid), g = m.got;
@@ -3081,7 +3098,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     box.innerHTML = smsFound.map((m, i) => {
       const v = m.result.verdict, d = new Date(m.date), ref = (m.got.ref || '').toUpperCase();
       // One message can only pay one rent: it may already be recorded, for this tenant or another.
-      const used = ref && state.payments.find((x) => x.id !== p.id && x.status === 'confirmed' && [x.ref, x.smsTxn].some((r) => r && r.toUpperCase() === ref));
+      const used = ref && LH.standing(state.payments).find((x) => x.id !== p.id && x.status === 'confirmed' && [x.ref, x.smsTxn].some((r) => r && r.toUpperCase() === ref));
       const ut = used && byId(state.tenants, used.tenantId);
       const head = used ? ['overdue', 'x', 'Already recorded'] : { match: ['paid', 'check', 'This matches'], unsure: ['partial', 'info', 'Check this before you confirm'], differs: ['partial', 'info', p.draft ? 'Same amount, but from someone else' : 'Same amount, but not the same details'] }[v];
       // Written in by hand earlier, so with no transaction ID to compare.
@@ -3829,12 +3846,13 @@ We never sell your data or use it for adverts.</div>
     viewNotice: (d) => {
       const n = byId(state.notices, d.id); if (!n) return;
       const tenantSide = session.role === 'tenant';
+      if (tenantSide && n.at && logDelivery('notice', n.id, myTenant(), 'app', 'opened', `dl-${n.id}-${session.id}-o`)) save();
       const replies = messages().filter((m) => m.about === n.id && (!tenantSide || m.tenantId === session.id)).sort((a, b) => a.at - b.at);
       const fromTenants = replies.filter((m) => m.from === 'tenant').length;
       const repliesHTML = replies.length && session.role !== 'caretaker'
         ? `<div class="section-head" style="margin-top:20px"><h2>${tenantSide ? 'Your replies' : `Replies (${fromTenants})`}</h2></div><div class="thread">${replies.map((m) => bubble(m, tenantSide ? 'tenant' : 'landlord', !tenantSide)).join('')}</div>`
         : '';
-      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${linkText(n.body)}</div>${repliesHTML}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${esc(n.id)}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : session.role === 'landlord' ? `<button class="btn block mt" data-action="noticeSend" data-id="${esc(n.id)}">${icon('send', 'sm')}Send by WhatsApp or SMS</button>` : ''}`);
+      openSheet(`${sheetHead(n.title)}<div class="small muted" style="margin:-8px 0 14px">${fmtDate(parse(n.date))}${session.role === 'landlord' ? ' · ' + esc(audienceName(n.audience)) + ' · ' + n.channels.map(channelName).join(', ') : ' · from ' + esc(state.landlord.name)}</div><div class="prose">${linkText(n.body)}</div>${sealLine('notice', n)}${repliesHTML}${session.role === 'landlord' ? (() => { const who = [...new Set([...deliveries().filter((x) => x.ref === n.id).map((x) => x.tenantId), ...audienceTenants(n.audience).map((t) => t.id)])].map((id) => byId(state.tenants, id)).filter(Boolean); return `<details class="pay-manual mt" ${who.length <= 3 ? 'open' : ''}><summary>Proof of delivery</summary>${n.at ? who.map((t) => deliveryHTML(n.id, t)).join('') : '<div class="small muted">This notice was written before delivery was logged. Sending it again adds to the log.</div>' + who.filter((t) => deliveries().some((x) => x.ref === n.id && x.tenantId === t.id)).map((t) => deliveryHTML(n.id, t)).join('')}</details>`; })() : ''}${tenantSide ? `<button class="btn primary block mt" data-action="replyNotice" data-id="${esc(n.id)}">${icon('chat', 'sm')}Reply to ${esc(first(state.landlord.name))}</button>` : session.role === 'landlord' ? `<button class="btn block mt" data-action="noticeSend" data-id="${esc(n.id)}">${icon('send', 'sm')}Send by WhatsApp or SMS</button>` : ''}`);
     },
     noticeSend: (d) => noticeSendSheet(d.id),
     payCheck: (d) => payCheckSheet(d.id),
@@ -3864,8 +3882,8 @@ We never sell your data or use it for adverts.</div>
     confirmPending: (d) => {
       const p = byId(state.payments, d.id);
       if (!p || p.status !== 'pending' || session.role !== 'landlord') return; // a second tap never makes a second receipt
-      const name = tenantName(p.tenantId), used = p.ref && state.payments.find((x) => x.status === 'confirmed' && refTaken(x, p.ref));
-      const twin = used || (!d.sure && state.payments.find((x) => x.status === 'confirmed' && nearSame(x, p, 3)));
+      const name = tenantName(p.tenantId), used = p.ref && LH.standing(state.payments).find((x) => x.status === 'confirmed' && refTaken(x, p.ref));
+      const twin = used || (!d.sure && LH.standing(state.payments).find((x) => x.status === 'confirmed' && nearSame(x, p, 3)));
       if (twin) {
         return openSheet(`${sheetHead(used ? 'Already recorded' : 'Is this the same payment?')}
           <p class="muted">${used ? `Transaction ID <strong>${esc(p.ref)}</strong> was already used for ${money(twin.amount)} from ${esc(tenantName(twin.tenantId))} on ${fmtDate(parse(twin.date))}. One transaction can only be counted once.` : `You already have ${money(twin.amount)} from ${esc(name)} on ${fmtDate(parse(twin.date))}${twin.ref ? ` (${esc(twin.ref)})` : ''}. If this is the same money, remove this one so it isn't counted twice.`}</p>
@@ -3939,10 +3957,10 @@ We never sell your data or use it for adverts.</div>
       const y = String(T().getFullYear());
       // Text that a spreadsheet would run as a formula gets a ' in front, so it stays plain text.
       const cell = (c) => `"${(typeof c === 'string' && /^[=+\-@\t\r]/.test(c) ? "'" + c : String(c ?? '')).replace(/"/g, '""')}"`;
-      const rows = [['Receipt', 'Date', 'Tenant', 'House or room', 'Property', 'Amount (K)', 'Method', 'Reference', 'Recorded by']];
+      const rows = [['Receipt', 'Date', 'Tenant', 'House or room', 'Property', 'Amount (K)', 'Method', 'Reference', 'Recorded by', 'Note']];
       state.payments.filter((p) => p.status === 'confirmed' && p.date.startsWith(y)).sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((p) => {
         const u = placeOfPayment(p);
-        rows.push([p.receipt, p.date, tenantName(p.tenantId), u.label, propOf(u).name, p.amount, p.method, p.ref || '', p.by === 'tenant' ? 'In app' : p.byName || '']);
+        rows.push([p.receipt, p.date, tenantName(p.tenantId), u.label, propOf(u).name, p.amount, p.method, p.ref || '', p.by === 'tenant' ? 'In app' : p.byName || '', p.kind === 'correction' ? `Correction: ${p.reason || ''}` : LH.correctionOf(state, p.id) ? 'Corrected' : '']);
       });
       download(`landlord-hub-payments-${y}.csv`, rows.map((r) => r.map(cell).join(',')).join('\r\n'), 'text/csv');
       toast('Payments downloaded');
@@ -3977,7 +3995,7 @@ We never sell your data or use it for adverts.</div>
     confirmReset: (d) => {
       if (session && session.uid && (session.member || cloudPref().uid === session.uid)) return; // never over online records
       if (!d.keep) { clearPin(); if (session && session.uid && window.LHCloud && window.LHCloud.ready) window.LHCloud.signOut(); }
-      state = LH.seed(T()); save();
+      state = LH.seed(T()); clearFiles(); save();
       if (!d.keep) { session = null; saveSession(); ui.login = { step: 'phone', phone: '' }; }
       closeSheet(); render(); toast(d.keep ? 'Demo data reset' : 'Erased from this phone');
     },
@@ -4025,6 +4043,7 @@ We never sell your data or use it for adverts.</div>
           <div class="btn-row mt"><button class="btn primary" data-action="closeSheet">Stay signed in</button><button class="btn danger" data-action="logout" data-sure="1">Log out anyway</button></div>`);
       }
       clearPin();
+      if (session && session.uid && (session.member || cloudPref().uid === session.uid)) clearFiles();
       // Records kept online leave this device when you log out, so nobody else using it can see them.
       if (session && session.uid && (session.member || cloudPref().uid === session.uid)) {
         state = LH.seed(T()); saveLocal(); setCloudPref(null);
@@ -4257,7 +4276,7 @@ We never sell your data or use it for adverts.</div>
     if (empty) {
       const L0 = state.landlord;
       state = { ...LH.seed(T()), landlord: L0 };
-      ['properties', 'rooms', 'units', 'tenants', 'tenancies', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions', 'smsWaiting'].forEach((k) => { state[k] = []; });
+      ['properties', 'rooms', 'units', 'tenants', 'tenancies', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions', 'documents', 'proofs', 'deliveries', 'smsWaiting'].forEach((k) => { state[k] = []; });
       state.remindedAt = {}; state.receiptSeq = 0;
     }
     // The online records belong to the number you signed in with.
@@ -4400,8 +4419,9 @@ We never sell your data or use it for adverts.</div>
       const everyone = activeTenants().map((t) => t.id);
       const prop = state.properties.find((p) => { const inP = everyone.filter((id) => unitOf(byId(state.tenants, id)).propertyId === p.id); return inP.length && inP.length === ids.length && inP.every((id) => ids.includes(id)); });
       const aud = ids.length === everyone.length ? 'all' : prop ? prop.id : ids.length === 1 ? ids[0] : ids;
-      const n = { id: LH.uid('n'), title, body, audience: aud, channels: ch, date: iso(T()) };
+      const n = { id: LH.uid('n'), title, body, audience: aud, channels: ch, date: iso(T()), at: Date.now() };
       state.notices.push(n);
+      if (ch.includes('app')) audienceTenants(aud).filter(isLinked).forEach((t) => logDelivery('notice', n.id, t, 'app', 'sent'));
       const count = audienceTenants(aud).length;
       log(`Wrote "${title}" for ${audienceName(aud)}`);
       save(); closeSheet(); go('notices'); render();
@@ -4828,13 +4848,450 @@ We never sell your data or use it for adverts.</div>
     },
   };
 
+  /* ---------- Records nobody can edit ----------
+     Every payment, notice and document carries a fingerprint of its contents (docs.js). */
+  function sealLine(kind, rec) {
+    const r = kind === 'document' ? (LH.checkDocument(rec) && (!rec.signed || LH.checkSignature(rec)) ? 'ok' : 'changed') : LH.checkSeal(kind, rec);
+    if (r === 'none') return '';
+    return r === 'ok' ? `<div class="seal">${icon('shield', 'sm')}<span>Unchanged since it was saved · <span class="num">${LH.shortPrint(rec.seal || rec.hash)}</span></span></div>`
+      : `<div class="seal bad">${icon('info', 'sm')}<span>This record doesn't match its fingerprint, so it was changed after it was saved. Don't rely on it.</span></div>`;
+  }
+  function fixPaymentSheet(id) {
+    const p = byId(state.payments, id);
+    if (!p || session.role !== 'landlord' || p.status !== 'confirmed' || p.kind === 'correction' || LH.correctionOf(state, p.id)) return;
+    const methods = ['Cash', 'MTN MoMo', 'Airtel Money', 'Zamtel Kwacha', 'Bank transfer'];
+    openSheet(`${sheetHead('Fix a mistake')}
+      <p class="small muted" style="margin:-4px 0 14px">Receipt ${esc(p.receipt || '')} stays in your records, marked as corrected. A correcting entry is added next to it.</p>
+      <form data-form="fixPayment" autocomplete="off"><input type="hidden" name="id" value="${esc(p.id)}">
+        <div class="field"><span class="label">What went wrong?</span><div class="seg">
+          <label><input type="radio" name="what" value="details" data-input="fixWhat" checked><span>Wrong details</span></label>
+          <label><input type="radio" name="what" value="void" data-input="fixWhat"><span>Money never came</span></label></div></div>
+        <div id="fix-details">
+          <label class="field"><span class="label">Right tenant</span><select class="input" name="tenant">${state.tenants.map((t) => `<option value="${esc(t.id)}" ${t.id === p.tenantId ? 'selected' : ''}>${esc(t.name)}${t.ended ? ' (past)' : ''}</option>`).join('')}</select></label>
+          <label class="field"><span class="label">Right amount</span><div class="input-group"><span class="prefix">K</span><input class="input" name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" value="${p.amount}" required></div></label>
+          <label class="field"><span class="label">Date paid</span><input class="input" name="date" type="date" value="${esc(p.date)}" max="${iso(T())}" required></label>
+          <label class="field"><span class="label">Paid by</span><select class="input" name="method">${[...new Set([p.method, ...methods])].map((m) => `<option ${m === p.method ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+        </div>
+        <label class="field"><span class="label">Reason</span><input class="input" name="reason" required maxlength="200" placeholder="e.g. Typed K5,000 instead of K500"></label>
+        <button class="btn primary block lg" type="submit">Save the correction</button>
+      </form>`);
+  }
+  function correctionSheet(p) {
+    const o = byId(state.payments, p.corrects), n = state.payments.find((x) => x.replaces === p.corrects);
+    openSheet(`${sheetHead('Correction')}
+      <div class="card pad"><dl class="kv">
+        <dt>Corrects receipt</dt><dd>${esc(String(p.receipt || '').replace(/-C$/, ''))}</dd>
+        <dt>Taken back off</dt><dd>${money(-p.amount)}</dd>
+        <dt>Reason</dt><dd>${esc(p.reason || '')}</dd>
+        <dt>Corrected</dt><dd>${p.at ? LH.stampTime(p.at) : ''}</dd>
+        <dt>By</dt><dd>${esc(p.byName || '')}</dd>
+      </dl>${sealLine('payment', p)}</div>
+      <div class="btn-row mt">${o ? `<button class="btn" data-action="receipt" data-id="${esc(o.id)}">First receipt</button>` : ''}${n ? `<button class="btn" data-action="receipt" data-id="${esc(n.id)}">New receipt</button>` : ''}</div>`);
+  }
+
+  /* ---------- Proof of delivery ----------
+     One line is added each time something happens to a notice or document, and lines are never changed.
+     The app only knows what it can see: a tenant's own app reports "reached" and "opened" by itself, but
+     WhatsApp and SMS tell the app nothing, so there the landlord marks what their phone shows (the ticks). */
+  const deliveries = () => (state.deliveries = state.deliveries || []);
+  const DELIVERY = { sent: 'Put in the app', handed: 'Opened to send', marked_sent: 'You marked it sent', marked_delivered: 'You marked it delivered', marked_opened: 'You marked it read', marked_failed: 'You marked it not delivered', delivered: 'Reached their phone', opened: 'Opened by them' };
+  const DELIVERY_BY = { app: 'app', whatsapp: 'WhatsApp', sms: 'SMS', pdf: 'PDF shared' };
+  function logDelivery(kind, ref, t, channel, event, id) {
+    if (!t || (id && deliveries().some((x) => x.id === id))) return false;
+    deliveries().push({ id: id || LH.uid('dl'), kind, ref, tenantId: t.id, propertyId: unitOf(t).propertyId || '', channel, phone: LH.cleanPhone(t.phone), event, date: iso(T()), at: Date.now() });
+    return true;
+  }
+  // On the tenant's phone: notices that have arrived (only ones written since this was added).
+  function noteArrivals() {
+    if (!session || session.role !== 'tenant') return;
+    const t = myTenant(); if (!t) return;
+    const n = myNotices(t).filter((x) => x.at && x.channels.includes('app')).filter((x) => logDelivery('notice', x.id, t, 'app', 'delivered', `dl-${x.id}-${t.id}-d`)).length;
+    if (n) save();
+  }
+  function deliveryHTML(ref, t) {
+    const list = deliveries().filter((x) => x.ref === ref && x.tenantId === t.id).sort((a, b) => a.at - b.at);
+    const out = [...new Set(list.filter((x) => x.event === 'handed').map((x) => x.channel))];
+    return `<div class="proof"><div class="between"><strong>${esc(t.name)}</strong>${out.length ? `<button class="link-btn" data-action="markDelivery" data-ref="${esc(ref)}" data-id="${esc(t.id)}" data-ch="${esc(out[out.length - 1])}">Update</button>` : ''}</div>
+      ${list.map((x) => `<div class="proof-line">${icon(/opened$/.test(x.event) || /delivered$/.test(x.event) ? 'check' : 'send', 'sm')}<span>${DELIVERY[x.event] || ''}${x.event === 'sent' ? '' : ` · ${DELIVERY_BY[x.channel] || ''}`}<br><span class="faint num">${LH.stampTime(x.at)} · ${LH.prettyPhone(x.phone)}</span></span></div>`).join('') || '<div class="small muted">Nothing sent yet.</div>'}</div>`;
+  }
+
+  /* ---------- Documents ----------
+     The landlord picks a template, the app fills it in, they check it and choose how to sign it: with a
+     one-time code and their PIN, or on paper. A saved document is never edited: a new version replaces it. */
+  const documents = () => (state.documents = state.documents || []);
+  const docStatus = (d) => (d.status === 'cancelled' ? ['', 'Cancelled'] : documents().some((x) => x.replaces === d.id && x.status === 'signed') ? ['', 'Replaced'] : d.status === 'signed' ? ['paid', 'Signed'] : ['partial', 'Awaiting signed copy']);
+  const awaitingDocs = () => documents().filter((d) => d.status === 'awaiting');
+  const docRow = (d, named) => { const [tone, label] = docStatus(d); return `<a class="row" href="#/document/${esc(d.id)}"><span class="tile">${icon('file')}</span><div class="grow"><div class="title">${esc(d.title)}</div><div class="meta">${named ? esc(d.to.name) + ' · ' : ''}${fmtDate(parse(d.date))}</div><div class="mt-s"><span class="pill ${tone}">${label}</span></div></div>${icon('chev', 'chev')}</a>`; };
+  const newestDocs = (list) => [...list].sort((a, b) => b.createdAt - a.createdAt);
+
+  L.documents = function (tid) {
+    const t = tid && byId(state.tenants, tid), all = newestDocs(documents().filter((d) => !t || d.tenantId === t.id));
+    const wait = all.filter((d) => d.status === 'awaiting'), rest = all.filter((d) => d.status !== 'awaiting');
+    return `${head('Documents', { back: t ? 'tenant/' + t.id : 'more', sub: t ? esc(t.name) : 'Letters, agreements and receipts you can rely on', action: `<button class="btn primary sm" data-action="docNew" data-id="${esc(t ? t.id : '')}">${icon('plus', 'sm')}New</button>` })}
+      ${wait.length ? `<section class="section"><div class="section-head"><h2>Awaiting signed copy</h2></div><div class="list">${wait.map((d) => docRow(d, !t)).join('')}</div></section>` : ''}
+      ${rest.length || !wait.length ? `<section class="section">${wait.length ? '<div class="section-head"><h2>Finished</h2></div>' : ''}<div class="list">${rest.map((d) => docRow(d, !t)).join('') || `<div class="empty">${icon('file')}<div class="mt-s">No documents yet. Tap New to make a tenancy agreement, demand letter, statement and more.</div></div>`}</div></section>` : ''}`;
+  };
+
+  function docBodyHTML(b) {
+    if (b.p != null) return `<p>${esc(b.p)}</p>`;
+    if (b.h != null) return `<h3>${esc(b.h)}</h3>`;
+    if (b.list) return `<ul>${b.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
+    if (b.kv) return `<table class="r-table">${b.kv.map((r) => `<tr><th scope="row">${esc(r.k)}</th><td>${esc(r.v)}</td></tr>`).join('')}</table>`;
+    if (b.table) { const r = b.table.right || [], cl = (i) => (r.includes(i) ? ' class="r"' : ''); return `<div class="table-wrap"><table class="paper-t"><thead><tr>${b.table.head.map((h, i) => `<th${cl(i)}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${b.table.rows.map((x) => `<tr>${x.c.map((v, i) => `<td${cl(i)}>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }
+    return '';
+  }
+  function docPaper(d, draft) {
+    const lines = [['Landlord', d.from.name], ...(d.parties.includes('tenant') ? [['Tenant', d.to.name]] : []), ...(d.witness ? [['Witness', d.witness.name]] : [])];
+    return `<article class="receipt doc paper" aria-label="${esc(d.title)}">
+      <header class="paper-head"><div class="paper-from">${esc(d.from.business || d.from.name)}</div><div>${d.from.business ? esc(d.from.name) + ' · ' : ''}<span class="num">${esc(d.from.phone)}</span></div></header>
+      <h2>${esc(d.title)}</h2><div class="r-date">${LH.fmtFormal(parse(d.date))}${draft ? '' : ` · ${esc(d.id)}`}</div>
+      <p><strong>${esc(d.to.name)}</strong><br>${esc(d.to.place)}</p>
+      ${d.body.map(docBodyHTML).join('')}
+      ${draft ? '' : d.mode === 'otp' && d.signed ? `<div class="paper-signed"><strong>Signed electronically by ${esc(d.signed.by)}</strong><br>${LH.stampTime(d.signed.at)}, with a one-time code sent to <span class="num">${esc(d.signed.phone)}</span> and the app PIN.${d.signed.demo ? '<br><strong class="sample">Sample: signed in the demo. Not a real signature.</strong>' : ''}</div>`
+        : `<div class="paper-lines">${lines.map(([r, n]) => `<div><i></i>${r}: ${esc(n)}</div>`).join('')}</div>`}
+    </article>`;
+  }
+
+  L.document = function (id) {
+    const d = byId(documents(), id); if (!d) return `${head('Document not found', { back: 'documents' })}<div class="empty">It may not have reached this phone yet.</div>`;
+    const t = byId(state.tenants, d.tenantId), [tone, label] = docStatus(d), wait = d.status === 'awaiting', done = d.status === 'signed';
+    const old = d.replaces && byId(documents(), d.replaces), next = documents().find((x) => x.replaces === d.id && x.status !== 'cancelled');
+    return `${head(d.title, { back: t ? 'documents/' + t.id : 'documents', sub: `<span class="pill ${tone}">${label}</span>` })}
+      ${wait ? `<div class="card pad"><strong>Waiting for the signed copy</strong><ol class="steps"><li>Save the PDF and print it.</li><li>${d.parties.includes('tenant') ? `You and ${esc(first(d.to.name))}` : 'You'}${d.witness ? `, and ${esc(d.witness.name)} as witness,` : ''} sign it by hand.</li><li>Take a photo of every page and add it here.</li></ol>
+        <button class="btn primary block lg mt" data-action="docPdf" data-id="${esc(d.id)}">${icon('download', 'sm')}Save the PDF</button>
+        <button class="btn block mt-s" data-action="docUpload" data-id="${esc(d.id)}">${icon('camera', 'sm')}Add the signed copy</button></div>` : ''}
+      ${next ? `<div class="banner">${icon('info', 'sm')}<span>A newer version was made on ${fmtDate(parse(next.date))}. <a href="#/document/${esc(next.id)}">Open it</a></span></div>` : ''}
+      ${old ? `<div class="banner">${icon('info', 'sm')}<span>This replaces an earlier version. <a href="#/document/${esc(old.id)}">See it</a></span></div>` : ''}
+      <div class="mt">${docPaper(d)}</div>
+      ${sealLine('document', d)}
+      ${done ? `<div class="btn-row mt"><button class="btn primary" data-action="docSend" data-id="${esc(d.id)}">${icon('send', 'sm')}Send</button><button class="btn" data-action="docPdf" data-id="${esc(d.id)}">${icon('download', 'sm')}Save PDF</button></div>` : ''}
+      ${done && d.signed.files && d.signed.files.length ? `<section class="section"><div class="section-head"><h2>Signed copy</h2></div><div class="list">${d.signed.files.map((f, i) => `<button class="row" data-action="docFile" data-id="${esc(d.id)}" data-i="${i}"><span class="tile">${icon(f.mime === 'application/pdf' ? 'file' : 'camera')}</span><div class="grow"><div class="title">${f.mime === 'application/pdf' ? 'Scanned PDF' : `Page ${i + 1}`}</div><div class="meta">Locked ${LH.stampTime(d.signed.at)}</div></div>${icon('chev', 'chev')}</button>`).join('')}</div></section>` : ''}
+      ${done && t ? `<section class="section"><div class="section-head"><h2>Proof of delivery</h2></div><div class="card pad">${deliveryHTML(d.id, t)}</div></section>` : ''}
+      <section class="section"><div class="section-head"><h2>Details</h2></div><div class="card pad"><dl class="kv">
+        <dt>Document ID</dt><dd class="num">${esc(d.id)}</dd><dt>Made</dt><dd>${LH.stampTime(d.createdAt)}</dd>
+        ${done ? `<dt>Signed by</dt><dd>${esc(d.signed.by)}</dd><dt>How</dt><dd>${d.signed.how === 'otp' ? 'One-time code and PIN' : 'On paper'}</dd>` : ''}
+        ${d.witness ? `<dt>Witness</dt><dd>${esc(d.witness.name)}${d.witness.phone ? '<br>' + esc(d.witness.phone) : ''}${d.witness.address ? '<br>' + esc(d.witness.address) : ''}</dd>` : ''}
+        <dt>Kept</dt><dd>${syncOn() ? 'Online and on this phone' : 'Only on this phone'}</dd></dl>
+        ${syncOn() ? '' : '<div class="small muted mt-s">If this phone is lost, so is the document. Turn on “Your records online” under More to keep a copy online.</div>'}</div></section>
+      ${d.status !== 'cancelled' && t && !next ? `<section class="section"><div class="list"><button class="row" data-action="docReplace" data-id="${esc(d.id)}"><span class="tile neutral">${icon('copy')}</span><div class="grow"><div class="title">Make a new version</div><div class="meta">This one stays in your records</div></div>${icon('chev', 'chev')}</button>
+        ${wait ? `<button class="row" data-action="docCancel" data-id="${esc(d.id)}"><span class="tile neutral">${icon('x')}</span><div class="grow"><div class="title">Cancel this document</div><div class="meta">It won't be signed</div></div></button>` : ''}</div></section>` : ''}`;
+  };
+
+  /* Making one: tenant → template → answers → check → sign. `draft` holds it until it is saved. */
+  let draft = null;
+  function docTenantSheet() {
+    const row = (t) => `<button class="row" data-action="docFor" data-id="${esc(t.id)}"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${esc(where(t))}</div></div>${icon('chev', 'chev')}</button>`;
+    const past = pastTenants();
+    openSheet(`${sheetHead('Who is it for?')}<div class="list">${activeTenants().map(row).join('') || '<div class="empty">Add a tenant first.</div>'}</div>${past.length ? `<div class="section-head mt"><h2>Past tenants</h2></div><div class="list">${past.map(row).join('')}</div>` : ''}`);
+  }
+  function docTypeSheet(tid) {
+    const t = byId(state.tenants, tid); if (!t) return docTenantSheet();
+    draft = { tenantId: t.id };
+    openSheet(`${sheetHead('New document')}<p class="small muted" style="margin:-4px 0 4px">For ${esc(t.name)}, ${esc(where(t))}</p>
+      ${LH.DOC_GROUPS.map(([g, name]) => `<div class="section-head mt"><h2>${name}</h2></div><div class="list">${LH.DOCS.filter((x) => x.group === g).map((x) => `<button class="row" data-action="docType" data-type="${x.id}"><div class="grow"><div class="title">${esc(x.name)}</div><div class="meta">${x.sign === 'both' ? 'You and the tenant sign on paper' : 'You sign, in the app or on paper'}</div></div>${icon('chev', 'chev')}</button>`).join('')}</div>`).join('')}`);
+  }
+  function docFormSheet() {
+    const type = LH.docType(draft.type), t = byId(state.tenants, draft.tenantId), c = LH.docContext(state, t, T()), stop = type.needs && type.needs(c);
+    if (stop) return openSheet(`${sheetHead(type.name)}<p class="muted">${esc(stop)}</p><button class="btn block mt" data-action="docFor" data-id="${esc(t.id)}">Choose another document</button>`);
+    const box = (x) => {
+      const v = draft.fields && draft.fields[x.k] != null ? draft.fields[x.k] : x.def, at = `name="${x.k}" ${x.opt ? '' : 'required'} ${x.ph ? `placeholder="${esc(x.ph)}"` : ''}`;
+      const inp = x.type === 'area' ? `<textarea class="input" ${at} maxlength="2000" rows="3" style="min-height:96px">${esc(v)}</textarea>`
+        : x.type === 'select' ? `<select class="input" ${at}>${x.options.map((o) => (Array.isArray(o) ? o : [o, o])).map(([k, l]) => `<option value="${esc(k)}" ${String(k) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`
+        : x.type === 'money' ? `<div class="input-group"><span class="prefix">K</span><input class="input" ${at} type="number" inputmode="decimal" step="0.01" min="${x.min ? '0.01' : '0'}" value="${esc(v)}"></div>`
+        : x.type === 'number' ? `<input class="input" ${at} type="number" inputmode="numeric" min="${x.min || 0}" ${x.max ? `max="${x.max}"` : ''} value="${esc(v)}">`
+        : `<input class="input" ${at} type="${x.type === 'date' ? 'date' : 'text'}" ${x.last ? `max="${x.last}"` : ''} maxlength="200" value="${esc(v)}">`;
+      return `<label class="field"><span class="label">${esc(x.label)}${x.opt ? ' <span class="faint" style="font-weight:400">(optional)</span>' : ''}</span>${inp}</label>`;
+    };
+    openSheet(`${sheetHead(type.name)}<p class="small muted" style="margin:-4px 0 14px">For ${esc(t.name)}. Filled in from your records: change anything that isn't right.</p>
+      ${type.hint ? `<div class="banner warn" style="margin:0 0 14px">${icon('info', 'sm')}<span>${esc(type.hint)}</span></div>` : ''}
+      <form data-form="docFields" novalidate autocomplete="off">${type.fields(c).map(box).join('')}<button class="btn primary block lg" type="submit">Check the document</button></form>`);
+  }
+  const draftDoc = (mode, witness) => LH.makeDocument(state, { id: draft.id, type: draft.type, fields: draft.fields, tenant: byId(state.tenants, draft.tenantId), mode, witness, replaces: draft.replaces });
+  function docReviewSheet() {
+    const type = LH.docType(draft.type), both = type.sign === 'both', w = draft.witness || {};
+    openSheet(`${sheetHead('Check it, then sign')}${docPaper(draftDoc('print', null), true)}
+      <button class="btn ghost block mt-s" data-action="docEdit">${icon('edit', 'sm')}Change something</button>
+      <form data-form="docSign" autocomplete="off">
+        <details class="pay-manual" ${w.name ? 'open' : ''}><summary>Add a witness</summary>
+          <label class="field"><span class="label">Witness's name</span><input class="input" name="wname" maxlength="80" value="${esc(w.name || '')}"></label>
+          <label class="field"><span class="label">Phone <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="wphone" type="tel" inputmode="tel" maxlength="20" value="${esc(w.phone || '')}"></label>
+          <label class="field"><span class="label">Address <span class="faint" style="font-weight:400">(optional)</span></span><input class="input" name="waddress" maxlength="120" value="${esc(w.address || '')}"></label>
+          <div class="help">A witness signs by hand, so choose “Print and sign”.</div></details>
+        ${both ? '' : `<button class="btn primary block lg" type="button" data-action="docOtp">${icon('key', 'sm')}Sign in the app</button><div class="small muted mt-s" style="text-align:center">With a code sent to your phone, and your PIN</div>`}
+        <button class="btn${both ? ' primary lg' : ' mt'} block" type="button" data-action="docPrint">${icon('file', 'sm')}Print and sign</button>
+        ${both ? `<div class="small muted mt-s" style="text-align:center">You and ${esc(first(byId(state.tenants, draft.tenantId).name))} both sign this one, on paper</div>` : ''}
+      </form>`);
+  }
+  function readWitness(form) {
+    const f = new FormData(form), name = String(f.get('wname') || '').trim(), phone = String(f.get('wphone') || '').trim(), address = String(f.get('waddress') || '').trim();
+    if (!name && (phone || address)) { toast("Add the witness's name"); return false; }
+    draft.witness = name ? { name, phone, address } : null;
+    return true;
+  }
+  // Saving: the document, and separately the proof of who signed it, when and how.
+  function saveProof(d) {
+    const s = d.signed, list = (state.proofs = state.proofs || []);
+    list.push({ id: d.id, documentId: d.id, title: d.title, tenantId: d.tenantId, hash: d.hash, signature: s.hash, how: s.how, by: s.by, phone: s.phone || '', date: iso(new Date(s.at)), at: s.at, demo: !!s.demo,
+      witness: d.witness ? d.witness.name : '', files: (s.files || []).map((x) => x.hash) });
+  }
+  function docSaved(d, msg) { draft = null; save(); closeSheet(); go('document/' + d.id); render(); toast(msg); }
+
+  // Sign in the app: a one-time code to the landlord's own number, and their PIN.
+  async function docOtpSheet() {
+    if (!pinReady) return toast("This browser can't keep a PIN. Choose “Print and sign”.");
+    const real = !!(session.uid && window.LHCloud && window.LHCloud.ready), phone = real ? session.phone : state.landlord.phone;
+    if (real) {
+      setSheet(`${sheetHead('Sign the document')}${loaderHTML('', 'Sending a code to your phone…', true)}`);
+      try { await window.LHCloud.sendCode(phone); } catch (e) { if (draft) docReviewSheet(); return toast(e.message); }
+      if (!draft) return;
+    }
+    draft.sign = { real, phone, code: real ? '' : String(Math.floor(100000 + Math.random() * 900000)), codeOk: false };
+    setSheet(`${sheetHead('Sign the document')}
+      <p class="muted" style="margin-top:0">${real ? `We sent a 6-digit code by SMS to ${LH.prettyPhone(phone)}.` : `This is the demo, so no SMS is sent. Your practice code is <strong class="num">${draft.sign.code}</strong>. The document will be marked as a sample.`}</p>
+      <form data-form="docOtp" autocomplete="off">
+        <label class="field"><span class="label">One-time code</span><input class="input otp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required placeholder="••••••"></label>
+        ${getPin() ? pinField('pin', 'Your app PIN') : `<p class="small muted">You don't have a PIN yet. Choose one now: it shows that it's you holding the phone.</p>${pinFields()}`}
+        <button class="btn primary block lg" type="submit">Sign it</button></form>
+      <button class="btn ghost block mt-s" data-action="docReview">Back</button>`);
+  }
+
+  /* The scanned pages. Too big for the records themselves, so they are kept apart: in this phone's file
+     store (IndexedDB), and online in landlords/{uid}/files when syncing is on. Each has its own fingerprint. */
+  let filesDb = null;
+  const openFiles = () => (filesDb = filesDb || new Promise((ok, no) => { const r = indexedDB.open('landlordhub-files', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => { filesDb = null; no(r.error); }; }));
+  const fileStore = async (mode, fn) => { const db = await openFiles(); return new Promise((ok, no) => { const tx = db.transaction('files', mode), q = fn(tx.objectStore('files')); tx.oncomplete = () => ok(q && q.result); tx.onerror = tx.onabort = () => no(tx.error); }); };
+  const clearFiles = () => fileStore('readwrite', (s) => s.clear()).catch(() => {});
+  // Sends pages that aren't online yet. Safe to call again: a page online can't be overwritten.
+  let sendingFiles = false;
+  async function sendFiles() {
+    if (sendingFiles || !syncAllowed() || !syncOn() || navigator.onLine === false || !window.LHSync.putFile) return;
+    sendingFiles = true;
+    try {
+      for (const d of documents()) for (const f of (d.signed && d.signed.files) || []) {
+        const x = await fileStore('readonly', (s) => s.get(f.id)).catch(() => null);
+        if (!x || x.sentTo === session.uid) continue;
+        try { await window.LHSync.putFile({ id: f.id, documentId: d.id, hash: f.hash, mime: f.mime }, x.bytes); await fileStore('readwrite', (s) => s.put({ ...x, sentTo: session.uid })); }
+        catch (e) { console.warn('Landlord Hub signed copy:', e); }
+      }
+    } finally { sendingFiles = false; }
+  }
+  async function readFilePage(f) {
+    let x = await fileStore('readonly', (s) => s.get(f.id)).catch(() => null);
+    if (!x && syncOn() && window.LHSync.getFile) { const bytes = await window.LHSync.getFile(f.id); if (bytes) { x = { id: f.id, bytes, mime: f.mime, sentTo: session.uid }; fileStore('readwrite', (s) => s.put(x)).catch(() => {}); } }
+    return x ? { bytes: x.bytes, ok: LH.sha256(x.bytes) === f.hash } : null;
+  }
+
+  const MAX_PAGE = 680 * 1024; // one page must fit in one online record
+  // A photo is made smaller (still easy to read), and its QR code is read first if this phone can.
+  async function takePage(file) {
+    if (file.type === 'application/pdf') {
+      if (file.size > MAX_PAGE) throw new Error('That PDF is too big. Add photos of the pages instead.');
+      return { bytes: new Uint8Array(await file.arrayBuffer()), mime: 'application/pdf', code: null };
+    }
+    const url = URL.createObjectURL(file), img = new Image();
+    try {
+      await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(new Error("That file isn't a photo or a PDF.")); img.src = url; });
+      let code = null;
+      if ('BarcodeDetector' in window) { try { code = (await new window.BarcodeDetector({ formats: ['qr_code'] }).detect(img)).map((x) => LH.readDocQr(x.rawValue)).find(Boolean) || null; } catch (e) {} }
+      for (const side of [1800, 1500, 1200]) {
+        const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+        const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+        for (const q of [0.8, 0.65, 0.5]) { const b = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', q)); if (b && b.size <= MAX_PAGE) return { bytes: new Uint8Array(await b.arrayBuffer()), mime: 'image/jpeg', code }; }
+      }
+      throw new Error('That photo is too big to keep.');
+    } finally { URL.revokeObjectURL(url); }
+  }
+  let scan = null; // { id, pages: [{ bytes, mime, code, url }] }
+  function scanSheet(busy) {
+    const d = byId(documents(), scan.id), read = scan.pages.some((p) => p.code);
+    (sheetRoot.classList.contains('open') ? setSheet : openSheet)(`${sheetHead('Add the signed copy')}
+      <p class="small muted" style="margin:-4px 0 14px">${esc(d.title)} · ${esc(d.id)}. Add every page, flat and in good light, with the square code showing.</p>
+      ${scan.pages.length ? `<div class="scan-pages">${scan.pages.map((p, i) => `<div class="scan-page">${p.url ? `<img src="${p.url}" alt="Page ${i + 1}">` : `<span class="scan-pdf">${icon('file')}PDF</span>`}<button type="button" class="link-btn" data-action="scanRemove" data-i="${i}">Remove</button></div>`).join('')}</div>` : ''}
+      <label class="btn block${scan.pages.length ? '' : ' primary lg'}${busy ? ' wait' : ''}">${icon('camera', 'sm')}${busy ? 'Reading the page…' : scan.pages.length ? 'Add another page' : 'Take a photo or choose a file'}<input class="sr" type="file" accept="image/*,application/pdf" multiple data-input="scanPick" ${busy ? 'disabled' : ''}></label>
+      ${scan.pages.length ? `<form data-form="scanSave" class="mt" autocomplete="off">
+        ${read ? `<div class="banner" style="margin:0 0 14px">${icon('check', 'sm')}<span>The code on the page matches this document.</span></div>`
+          : '<label class="field"><span class="label">Last 6 letters and numbers of the document ID on the paper</span><input class="input" name="tail" required maxlength="6" autocapitalize="characters" placeholder="e.g. K7M2QX"><span class="help" style="display:block">The code couldn\'t be read from the photo, so this checks that it\'s the right paper.</span></label>'}
+        <button class="btn primary block lg" type="submit" ${busy ? 'disabled' : ''}>Save and lock</button>
+        <p class="small muted mt-s" style="text-align:center">Once saved, the signed copy can't be changed.</p></form>` : ''}`);
+  }
+  const dropScan = () => { if (scan) scan.pages.forEach((p) => p.url && URL.revokeObjectURL(p.url)); scan = null; };
+
+  const toB64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return btoa(s); };
+  // The phone's own share screen (Android app, or a browser that has one); otherwise a normal download.
+  async function giveFile(name, bytes, mime, share) {
+    if (window.LHNative && window.LHNative.shareFile) { await window.LHNative.shareFile(name, toB64(bytes), mime); return true; }
+    if (share && navigator.canShare) { const f = new File([bytes], name, { type: mime }); if (navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], title: name }); return true; } catch (e) { if (e.name === 'AbortError') return false; } } }
+    download(name, bytes, mime); return true;
+  }
+  const docFileName = (d) => `${d.title.replace(/[^A-Za-z0-9]+/g, '-')}-${d.id}.pdf`;
+  // The document as a plain message, for WhatsApp.
+  function docText(d) {
+    const b = d.body.map((x) => (x.p != null ? x.p : x.h != null ? x.h.toUpperCase() : x.list ? x.list.map((s) => '• ' + s).join('\n') : x.kv ? x.kv.map((r) => `${r.k}: ${r.v}`).join('\n') : x.table.rows.map((r) => r.c.filter(Boolean).join(' · ')).join('\n'))).join('\n\n');
+    return `${d.title.toUpperCase()}\n${LH.fmtFormal(parse(d.date))}\n\n${b}\n\nSigned by ${d.signed.by} on ${LH.stampTime(d.signed.at)}${d.signed.demo ? ' (SAMPLE, not a real signature)' : ''}\nDocument ${d.id}`;
+  }
+  function docSendSheet(d) {
+    const t = byId(state.tenants, d.tenantId); if (!t || d.status !== 'signed') return;
+    openSheet(`${sheetHead(`Send to ${first(t.name)}`)}<p class="small muted" style="margin:-4px 0 14px">Each time you send it, the date, time and ${LH.prettyPhone(t.phone)} are added to the proof of delivery.</p>
+      <button class="btn primary block lg" data-action="docShare" data-id="${esc(d.id)}">${icon('file', 'sm')}Share the PDF</button>
+      <a class="btn block mt-s" href="${esc(LH.waLink(t.phone, docText(d)))}" target="_blank" rel="noopener" data-after="docsent" data-ch="whatsapp" data-id="${esc(d.id)}">${icon('chat', 'sm')}Send the words by WhatsApp</a>
+      ${d.signed.files && d.signed.files.length ? '<p class="small muted mt">The PDF and the message don\'t show the ink signatures. To send those, open a page under “Signed copy” and share it.</p>' : ''}`);
+  }
+
+  const docActions = {
+    fixPayment: (d) => fixPaymentSheet(d.id),
+    markDelivery: (d) => {
+      const t = byId(state.tenants, d.id); if (!t) return;
+      openSheet(`${sheetHead('What does your phone show?')}<p class="small muted" style="margin:-4px 0 14px">Look at your ${d.ch === 'sms' ? 'SMS' : 'WhatsApp'} chat with ${esc(first(t.name))}. The time is saved now and can't be changed.</p>
+        <div class="list">${[['marked_sent', 'Sent', 'One grey tick'], ['marked_delivered', 'Delivered', 'Two grey ticks'], ['marked_opened', 'Read', 'Two blue ticks'], ['marked_failed', 'Not delivered', '']].map(([k, l, m]) => `<button class="row" data-action="setDelivery" data-ref="${esc(d.ref)}" data-id="${esc(t.id)}" data-ch="${esc(d.ch)}" data-e="${k}"><div class="grow"><div class="title">${l}</div>${m && d.ch !== 'sms' ? `<div class="meta">${m}</div>` : ''}</div></button>`).join('')}</div>`);
+    },
+    setDelivery: (d) => {
+      const t = byId(state.tenants, d.id); if (!t || !/^marked_/.test(d.e)) return;
+      logDelivery(byId(documents(), d.ref) ? 'document' : 'notice', d.ref, t, d.ch, d.e);
+      save(); if (byId(state.notices, d.ref)) actions.viewNotice({ id: d.ref }); else { closeSheet(); render(); }
+      toast('Added to the proof of delivery');
+    },
+    docNew: (d) => (d.id ? docTypeSheet(d.id) : docTenantSheet()),
+    docFor: (d) => docTypeSheet(d.id),
+    docType: (d) => { if (!draft || !LH.docType(d.type)) return; draft = { tenantId: draft.tenantId, type: d.type, id: LH.docId(T().getFullYear()) }; docFormSheet(); },
+    docEdit: () => draft && docFormSheet(),
+    docReview: () => draft && docReviewSheet(),
+    docReplace: (d) => { const o = byId(documents(), d.id); if (!o) return; draft = { tenantId: o.tenantId, type: o.type, id: LH.docId(T().getFullYear()), replaces: o.id, witness: o.witness }; docFormSheet(); },
+    docOtp: (d, el) => { if (!draft || !readWitness(el.closest('form'))) return; if (draft.witness) return toast('A witness signs by hand. Choose “Print and sign”, or clear the name.'); docOtpSheet(); },
+    docPrint: (d, el) => {
+      if (!draft || !readWitness(el.closest('form'))) return;
+      const x = draftDoc('print', draft.witness); documents().push(x);
+      log(`Made a ${x.title.toLowerCase()} for ${x.to.name}, to sign on paper (${x.id})`);
+      docSaved(x, 'Saved. Print it and sign it.');
+    },
+    docCancel: (d) => openSheet(`${sheetHead('Cancel this document?')}<p class="muted">It stays in your records, marked as cancelled, and can't be signed any more.</p><div class="btn-row mt"><button class="btn" data-action="closeSheet">Keep it</button><button class="btn danger" data-action="docCancelYes" data-id="${esc(d.id)}">Cancel it</button></div>`),
+    docCancelYes: (d) => { const x = byId(documents(), d.id); if (!x || x.status !== 'awaiting') return; x.status = 'cancelled'; log(`Cancelled ${x.title.toLowerCase()} ${x.id}`); save(); closeSheet(); render(); toast('Document cancelled'); },
+    docPdf: async (d) => { const x = byId(documents(), d.id); if (!x) return; try { await giveFile(docFileName(x), LH.documentPdf(x), 'application/pdf'); if (!window.LHNative) toast('PDF saved to your downloads'); } catch (e) { console.warn(e); toast("Couldn't open the PDF. Try again."); } },
+    docSend: (d) => { const x = byId(documents(), d.id); if (x) docSendSheet(x); },
+    docShare: async (d) => {
+      const x = byId(documents(), d.id), t = x && byId(state.tenants, x.tenantId); if (!t) return;
+      try { if (!(await giveFile(docFileName(x), LH.documentPdf(x), 'application/pdf', true))) return; } catch (e) { console.warn(e); return toast("Couldn't open the PDF. Try again."); }
+      logDelivery('document', x.id, t, 'pdf', 'handed'); save(); closeSheet(); render();
+    },
+    docUpload: (d) => { const x = byId(documents(), d.id); if (!x || x.status !== 'awaiting') return; dropScan(); scan = { id: x.id, pages: [] }; scanSheet(); },
+    scanRemove: (d) => { if (!scan) return; const [p] = scan.pages.splice(Number(d.i), 1); if (p && p.url) URL.revokeObjectURL(p.url); scanSheet(); },
+    docFile: async (d) => {
+      const x = byId(documents(), d.id), f = x && x.signed && x.signed.files[Number(d.i)]; if (!f) return;
+      openSheet(`${sheetHead('Signed copy')}${loaderHTML('', 'Opening…', true)}`);
+      const got = await readFilePage(f).catch(() => null);
+      if (!got) return setSheet(`${sheetHead('Signed copy')}<p class="muted">This page isn't on this phone yet. Connect to the internet and try again.</p>`);
+      const url = f.mime === 'application/pdf' ? '' : URL.createObjectURL(new Blob([got.bytes], { type: f.mime }));
+      setSheet(`${sheetHead('Signed copy')}${got.ok ? `<div class="seal">${icon('shield', 'sm')}<span>Unchanged since it was locked · <span class="num">${LH.shortPrint(f.hash)}</span></span></div>` : `<div class="seal bad">${icon('info', 'sm')}<span>This page doesn't match its fingerprint. Don't rely on it.</span></div>`}
+        ${url ? `<img class="scan-full" src="${url}" alt="Signed page ${Number(d.i) + 1}">` : ''}<button class="btn block mt" data-action="docFileShare" data-id="${esc(x.id)}" data-i="${esc(d.i)}">${icon('download', 'sm')}Save or share</button>`);
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 30000);
+    },
+    docFileShare: async (d) => {
+      const x = byId(documents(), d.id), f = x && x.signed && x.signed.files[Number(d.i)], got = f && (await readFilePage(f).catch(() => null)); if (!got) return;
+      giveFile(`${x.id}-signed-${Number(d.i) + 1}.${f.mime === 'application/pdf' ? 'pdf' : 'jpg'}`, got.bytes, f.mime, true).catch(() => toast("Couldn't open it. Try again."));
+    },
+  };
+
+  const docForms = {
+    fixPayment: (f) => {
+      const p = byId(state.payments, f.get('id')), reason = String(f.get('reason') || '').trim();
+      if (!p || session.role !== 'landlord' || p.status !== 'confirmed' || p.kind === 'correction' || LH.correctionOf(state, p.id)) return;
+      if (!reason) return toast('Write the reason');
+      const c = LH.correctionFor(p, reason, state.landlord.name, Date.now());
+      let n = null;
+      if (f.get('what') !== 'void') {
+        const t = byId(state.tenants, f.get('tenant')), amount = Math.round(Number(f.get('amount')) * 100) / 100, date = String(f.get('date')), method = String(f.get('method'));
+        if (!t || !(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date > iso(T())) return toast('Check the amount and the date');
+        if (t.id === p.tenantId && amount === p.amount && date === p.date && method === p.method) return toast('Nothing has been changed yet');
+        n = { tenantId: t.id, amount, date, method, ref: p.ref || '', by: 'landlord', byName: state.landlord.name, status: 'confirmed', replaces: p.id };
+        if (t.id === p.tenantId && p.tenancyId) n.tenancyId = p.tenancyId;
+      }
+      state.payments.push(c);
+      log(`Corrected receipt ${p.receipt} (${money(p.amount)} from ${tenantName(p.tenantId)}): ${reason}`);
+      if (n) addPayment(n); else save();
+      render();
+      if (n) receiptSheet(n.id); else closeSheet();
+      toast(n ? 'Corrected. This is the new receipt.' : 'Corrected. The amount is owed again.');
+    },
+    docFields: (f) => {
+      if (!draft) return;
+      const type = LH.docType(draft.type), c = LH.docContext(state, byId(state.tenants, draft.tenantId), T()), v = {};
+      type.fields(c).forEach((x) => { v[x.k] = String(f.get(x.k) || '').trim().slice(0, 2000); });
+      draft.fields = v;
+      const wrong = LH.docProblem(type, c, v); if (wrong) return toast(wrong);
+      docReviewSheet();
+    },
+    docSign: () => {},
+    docOtp: async (f) => {
+      const s = draft && draft.sign; if (!s || s.busy) return;
+      s.busy = true;
+      try {
+        if (getPin() && !s.newPin && !(await checkPin(f.get('pin')))) return;
+        if (!s.codeOk) {
+          const code = String(f.get('otp') || '').trim();
+          if (s.real) { const u = await window.LHCloud.confirmCode(code); if (u.uid !== session.uid) throw new Error("That number doesn't match this account."); }
+          else if (code !== s.code) return toast("That code doesn't match. Check it and try again.");
+          s.codeOk = true;
+        }
+        if (!getPin()) { if (!(await savePin(f))) return; s.newPin = true; }
+        if (!draft) return;
+        const d = draftDoc('otp', null);
+        d.signed = { how: 'otp', by: state.landlord.name, phone: LH.prettyPhone(s.phone), at: Date.now() };
+        if (!s.real) d.signed.demo = true;
+        d.signed.hash = LH.signaturePrint(d, d.signed); d.status = 'signed';
+        documents().push(d); saveProof(d);
+        log(`Signed ${d.title.toLowerCase()} for ${d.to.name} with a one-time code (${d.id})`);
+        docSaved(d, 'Signed and locked');
+      } catch (e) { toast(e.message || 'Something went wrong. Try again.'); } finally { s.busy = false; }
+    },
+    scanSave: async (f) => {
+      const d = scan && byId(documents(), scan.id); if (!d || d.status !== 'awaiting' || !scan.pages.length || scan.busy) return;
+      const byCode = scan.pages.some((p) => p.code);
+      if (!byCode && String(f.get('tail') || '').trim().toUpperCase() !== d.id.slice(-6)) return toast("Those don't match this document. Check the ID at the bottom of the paper.");
+      scan.busy = true;
+      const files = scan.pages.map((p, i) => ({ id: `${d.id}-${i + 1}`, hash: LH.sha256(p.bytes), mime: p.mime, size: p.bytes.length }));
+      try { for (let i = 0; i < files.length; i++) await fileStore('readwrite', (s) => s.put({ id: files[i].id, bytes: scan.pages[i].bytes, mime: files[i].mime })); }
+      catch (e) { console.warn(e); scan.busy = false; return toast("There's no room on this phone to keep the pages."); }
+      const by = [d.from.name, ...(d.parties.includes('tenant') ? [d.to.name] : [])].join(' and ');
+      d.signed = { how: 'print', by, at: Date.now(), files, matched: byCode ? 'code' : 'typed' };
+      d.signed.hash = LH.signaturePrint(d, d.signed); d.status = 'signed';
+      saveProof(d); log(`Added the signed copy of ${d.title.toLowerCase()} for ${d.to.name} (${d.id})`);
+      dropScan(); docSaved(d, 'Signed copy saved and locked'); sendFiles();
+    },
+  };
+  const docInputs = {
+    fixWhat: (el) => { const box = document.getElementById('fix-details'), off = el.value === 'void'; box.hidden = off; box.querySelectorAll('input,select').forEach((x) => { x.disabled = off; }); },
+    scanPick: async (el, e) => {
+      if (!scan || (e && e.type !== 'input')) return;
+      const files = [...el.files], mine = scan; if (!files.length) return;
+      scanSheet(true);
+      for (const file of files) {
+        if (scan !== mine) return;
+        if (mine.pages.length >= 8) { toast('Up to 8 pages'); break; }
+        try {
+          const p = await takePage(file), d = byId(documents(), mine.id);
+          if (p.code && (p.code.id !== d.id || p.code.print !== d.hash.slice(0, 12))) { toast(`That page belongs to ${p.code.id}, not this document`); continue; }
+          p.url = p.mime === 'application/pdf' ? '' : URL.createObjectURL(new Blob([p.bytes], { type: p.mime }));
+          mine.pages.push(p);
+        } catch (err) { toast(err.message || "Couldn't read that file"); }
+      }
+      if (scan === mine) scanSheet();
+    },
+  };
+
+  Object.assign(actions, docActions); Object.assign(forms, docForms); Object.assign(inputs, docInputs);
+
   /* ---------- Event wiring ---------- */
   document.addEventListener('click', (e) => {
     const after = e.target.closest('[data-after]');
     if (after && after.dataset.after === 'noticed') {
       const n = byId(state.notices, after.dataset.n); if (!n) return;
-      n.sentTo = [...new Set([...(n.sentTo || []), after.dataset.id])]; save();
+      n.sentTo = [...new Set([...(n.sentTo || []), after.dataset.id])];
+      logDelivery('notice', n.id, byId(state.tenants, after.dataset.id), /^sms:/.test(after.getAttribute('href')) ? 'sms' : 'whatsapp', 'handed'); save();
       after.textContent = 'Opened'; after.classList.remove('primary'); return;
+    }
+    if (after && after.dataset.after === 'docsent') {
+      const d = byId(documents(), after.dataset.id), t = d && byId(state.tenants, d.tenantId); if (!t) return;
+      logDelivery('document', d.id, t, after.dataset.ch, 'handed'); save(); setTimeout(() => { closeSheet(); render(); }, 400); return;
     }
     if (after && after.dataset.after === 'reminded') {
       state.remindedAt[after.dataset.id] = iso(T());
@@ -4884,7 +5341,7 @@ We never sell your data or use it for adverts.</div>
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.classList.contains('open')) closeSheet(); });
   window.addEventListener('hashchange', () => { if (sheetRoot.classList.contains('open')) closeSheet(); render(); });
   window.addEventListener('online', render);
-  window.addEventListener('online', () => setTimeout(() => topUpReceipts(), 1000));
+  window.addEventListener('online', () => setTimeout(() => { topUpReceipts(); sendFiles(); }, 1000));
   window.addEventListener('offline', render);
 
   load();

@@ -27,6 +27,8 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 - Tenants: search, filters, full ledger per tenant, record payment (cash, MoMo, Airtel, Zamtel, bank), partial and advance rent
 - Properties and units, including boarding houses billed per bed per term, service charges (water, ZESCO, security)
 - Notices with templates: water/power, rent increase, late payment, notice to vacate
+- Documents: 17 templates filled in from the records, signed with an SMS code and the app PIN, or printed, signed by hand and photographed (with an optional witness)
+- Locked records: payments and notices are fingerprinted; mistakes are fixed with a correcting entry. Proof of delivery for notices and documents
 - Repairs, caretakers (limited permissions), automatic reminder schedule, activity log
 - Reports: income by month and property, ZRA rental income estimate, CSV export, weekly WhatsApp summary
 - Account & privacy: payout wallet, export or delete data. No NRC, passport or TPIN is ever asked for or stored
@@ -40,6 +42,7 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 | File | What it does |
 |---|---|
 | `core.js` | Dates, money, phone network detection, ledger maths, reminder text, sample data |
+| `docs.js` | Fingerprints, corrections, document templates, the PDF writer and QR code |
 | `app.js` | Screens for each role, sheets, actions, routing |
 | `styles.css` | Design system: one accent colour, neutral greys, status colours only for meaning |
 | `sw.js` | Offline caching of the app shell |

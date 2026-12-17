@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SmsReaderPlugin.class);
         registerPlugin(VoicePlugin.class);
+        registerPlugin(DocFilesPlugin.class);
         super.onCreate(savedInstanceState);
         takeShared(getIntent());
     }

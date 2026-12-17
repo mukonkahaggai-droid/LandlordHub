@@ -22,6 +22,7 @@
   // Rent reminders for the landlord: notifications the phone shows by itself on the chosen days,
   // even when the app is closed or offline (Capacitor's Local Notifications plugin).
   var Ln = C.registerPlugin('LocalNotifications');
+  var Docs = C.registerPlugin('DocFiles');
   var channelReady = null;
   function channel() {
     if (!channelReady) channelReady = Ln.createChannel({ id: 'rent', name: 'Rent reminders', description: 'When tenants’ rent is due or late', importance: 4, visibility: 0 }).catch(function () {});
@@ -65,5 +66,7 @@
       stop: function () { return Voice.stop().catch(function () {}); },
     },
     notify: notify,
+    // A document's PDF or signed page, given to the phone's share screen (print, save, WhatsApp…).
+    shareFile: function (name, base64, mime) { return Docs.share({ name: name, data: base64, mime: mime }); },
   };
 })();

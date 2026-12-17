@@ -3,6 +3,7 @@
 // Each test signs in as someone (a landlord, a tenant, a caretaker, a stranger) and checks what
 // they can and can't read or write.
 const { test, before, after, beforeEach } = require('node:test');
+const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
@@ -84,7 +85,6 @@ test('landlord can read and change everything of their own', async () => {
   await assertSucceeds(db.collection(`${L}/tenants`).get());
   await assertSucceeds(db.collection(`${L}/payments`).get());
   await assertSucceeds(db.doc(`${L}/tenants/T1`).update({ dueDay: 5 }));
-  await assertSucceeds(db.doc(`${L}/payments/pay1`).update({ status: 'rejected' }));
   await assertSucceeds(db.doc(`${L}/private/settings`).get());
   await assertSucceeds(db.doc(`${L}/deductions/D1`).delete());
 });
@@ -464,4 +464,79 @@ test('pay links: whoever has the code can report one waiting payment for that te
   await assertFails(at('lp1').delete());
   await assertFails(at('pay1').set({ ...pay, id: 'pay1' }));
   await assertSucceeds(own.doc(`${L}/payments/lp1`).update({ status: 'confirmed', receipt: 'LH-2026-0010' }));
+});
+
+/* ---------- Records nobody can edit, and documents ---------- */
+test('a confirmed payment is locked for everyone; a mistake is fixed with one correcting entry', async () => {
+  const db = as.landlord(), p = (id) => db.doc(`${L}/payments/${id}`);
+  for (const change of [{ amount: 1 }, { status: 'rejected' }, { tenantId: 'T2' }, { date: '2026-01-01' }, { receipt: 'X' }]) await assertFails(p('pay1').update(change));
+  await assertFails(p('pay1').delete());
+  await assertSucceeds(p('pay1').update({ seal: 'a'.repeat(64), _o: 3 }));
+  await assertFails(p('pay1').update({ seal: 'b'.repeat(64) }));
+  const fix = { id: 'x-pay1', kind: 'correction', corrects: 'pay1', tenantId: 'T1', propertyId: 'P1', amount: -5500, date: '2026-12-01', status: 'confirmed', by: 'landlord', reason: 'Wrong tenant' };
+  await assertFails(p('x-pay2').set(fix));                       // its id must name the payment
+  await assertFails(p('x-pay1').set({ ...fix, reason: '' }));
+  await assertFails(p('x-pay1').set({ ...fix, amount: 5500 }));
+  await assertFails(as.tenant1().doc(`${L}/payments/x-pay1`).set(fix));
+  await assertSucceeds(p('x-pay1').set(fix));
+  await assertFails(p('x-pay1').update({ amount: -1 }));
+  await assertFails(p('neg').set({ id: 'neg', tenantId: 'T1', amount: -5, status: 'confirmed' }));
+});
+test('a reported payment can be confirmed, but not with another amount or tenant', async () => {
+  await env.withSecurityRulesDisabled((c) => c.firestore().doc(`${L}/payments/pen`).set({ id: 'pen', tenantId: 'T1', propertyId: 'P1', amount: 100, date: '2026-12-01', status: 'pending', by: 'tenant' }));
+  const p = as.landlord().doc(`${L}/payments/pen`);
+  await assertFails(p.update({ status: 'confirmed', amount: 900 }));
+  await assertFails(p.update({ status: 'confirmed', tenantId: 'T2' }));
+  await assertSucceeds(p.update({ status: 'confirmed', receipt: 'LH-2026-0011', at: 5, seal: 'a'.repeat(64) }));
+  await assertFails(p.update({ status: 'pending' }));
+});
+test('a notice keeps its words', async () => {
+  const n = as.landlord().doc(`${L}/notices/N1`);
+  await assertSucceeds(n.update({ sentTo: ['T1'], seal: 'a'.repeat(64) }));
+  await assertFails(n.update({ title: 'Changed' }));
+  await assertFails(n.update({ audience: 'all' }));
+  await assertFails(n.delete());
+});
+test('a document is signed once and then locked', async () => {
+  const db = as.landlord(), id = 'LHD-2026-ABC234', d = db.doc(`${L}/documents/${id}`);
+  const doc = { id, type: 'agreement', tenantId: 'T1', propertyId: 'P1', body: [{ p: 'Hello' }], hash: 'a'.repeat(64), status: 'awaiting' };
+  await assertFails(d.set({ ...doc, nrc: '1' }));
+  await assertSucceeds(d.set(doc));
+  await assertFails(d.update({ body: [{ p: 'Changed' }] }));
+  await assertFails(d.update({ status: 'signed', signed: { at: 1 }, hash: 'b'.repeat(64) }));
+  await assertSucceeds(d.update({ status: 'signed', signed: { at: 1, by: 'Haggai' } }));
+  await assertFails(d.update({ signed: { at: 2, by: 'Someone' } }));
+  await assertFails(d.update({ status: 'cancelled' }));
+  await assertFails(d.delete());
+  const pr = db.doc(`${L}/proofs/${id}`);
+  await assertSucceeds(pr.set({ id, documentId: id, hash: 'a'.repeat(64) }));
+  await assertFails(pr.update({ hash: 'b'.repeat(64) }));
+  await assertFails(pr.delete());
+  for (const who of [as.tenant1(), as.caretaker(), as.otherLandlord(), as.nobody()]) for (const c of ['documents', 'proofs']) await assertFails(who.doc(`${L}/${c}/${id}`).get());
+});
+test('a scanned page is written once', async () => {
+  const compat = require('firebase/compat/app');
+  require('firebase/compat/firestore');
+  const Blob2 = (compat.default || compat).firestore.Blob, f = as.landlord().doc(`${L}/files/LHD-2026-ABC234-1`);
+  const page = { id: 'LHD-2026-ABC234-1', documentId: 'LHD-2026-ABC234', hash: 'a'.repeat(64), mime: 'image/jpeg', data: Blob2.fromUint8Array(new Uint8Array([1, 2, 3])) };
+  assert.ok(Blob2);
+  await assertFails(f.set({ ...page, mime: 'text/html' }));
+  await assertSucceeds(f.set(page));
+  await assertFails(f.set({ ...page, hash: 'b'.repeat(64) }));
+  await assertFails(f.delete());
+  await assertFails(as.tenant1().doc(`${L}/files/LHD-2026-ABC234-1`).get());
+});
+test('the delivery log only grows, and a tenant adds only their own app events', async () => {
+  const line = { id: 'dl1', kind: 'notice', ref: 'N1', tenantId: 'T1', propertyId: 'P1', channel: 'app', phone: '0965123344', event: 'opened', date: '2026-12-17', at: 5 };
+  const t = as.tenant1(), own = as.landlord();
+  await assertSucceeds(t.doc(`${L}/deliveries/dl1`).set(line));
+  await assertFails(t.doc(`${L}/deliveries/dl1`).update({ at: 6 }));
+  await assertFails(own.doc(`${L}/deliveries/dl1`).update({ at: 6 }));
+  await assertFails(own.doc(`${L}/deliveries/dl1`).delete());
+  await assertFails(t.doc(`${L}/deliveries/dl2`).set({ ...line, id: 'dl2', tenantId: 'T2' }));
+  await assertFails(t.doc(`${L}/deliveries/dl2`).set({ ...line, id: 'dl2', channel: 'whatsapp' }));
+  await assertFails(t.doc(`${L}/deliveries/dl2`).set({ ...line, id: 'dl2', event: 'marked_opened' }));
+  await assertSucceeds(own.doc(`${L}/deliveries/dl3`).set({ ...line, id: 'dl3', channel: 'whatsapp', event: 'handed' }));
+  await assertSucceeds(t.collection(`${L}/deliveries`).where('tenantId', '==', 'T1').get());
+  await assertFails(as.caretaker().collection(`${L}/deliveries`).get());
 });

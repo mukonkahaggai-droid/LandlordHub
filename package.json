@@ -16,7 +16,8 @@
     "test:reader": "node tests/reader-stress.test.js",
     "test:reminders": "node tests/reminders.test.js",
     "test:accounts": "node tests/accounts.test.js",
-    "test": "npm run test:sms && npm run test:paylink && npm run test:reader && npm run test:reminders && npm run test:accounts && npm run test:native",
+    "test:docs": "node tests/docs.test.js",
+    "test": "npm run test:docs && npm run test:sms && npm run test:paylink && npm run test:reader && npm run test:reminders && npm run test:accounts && npm run test:native",
     "test:rules": "firebase emulators:exec --only firestore --project demo-landlord-hub \"node --test tests/rules.test.js\""
   },
   "dependencies": {

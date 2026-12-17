@@ -29,7 +29,9 @@
   try { db.enablePersistence({ synchronizeTabs: true }).catch(function () {}); } catch (e) {}
 
   // The record lists that sync, one Firestore collection each, under landlords/{uid}/…
-  var COLS = ['properties', 'rooms', 'units', 'tenants', 'tenancies', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions'];
+  var COLS = ['properties', 'rooms', 'units', 'tenants', 'tenancies', 'caretakers', 'payments', 'notices', 'requests', 'messages', 'activity', 'deductions', 'documents', 'proofs', 'deliveries'];
+  // Added later: if the online rules don't know these yet, everything else must carry on syncing without them.
+  var LATER = { documents: 1, proofs: 1, deliveries: 1 }, closed = {};
   // Landlord-only settings kept together in landlords/{uid}/private/settings.
   var SETTINGS = ['reminders', 'remindedAt', 'receiptSeq', 'smsWaiting', 'version'];
   var BATCH = 400; // Firestore allows 500 writes per batch
@@ -58,9 +60,14 @@
   function tidy(c, id, raw) {
     if (!ID.test(id) || !raw || typeof raw !== 'object') return null;
     var d = Object.assign({}, raw, { id: id }), now = new Date(), two = function (n) { return (n < 10 ? '0' : '') + n; };
-    if (c === 'payments' && !(typeof d.amount === 'number' && isFinite(d.amount) && d.amount > 0)) return null;
+    // Only a correcting entry may take money back off, and only its own original's (its id says which).
+    var fix = c === 'payments' && d.kind === 'correction' && typeof d.corrects === 'string' && id === 'x-' + d.corrects;
+    if (c === 'payments' && !(typeof d.amount === 'number' && isFinite(d.amount) && (fix ? d.amount < 0 : d.amount > 0))) return null;
+    if (c === 'payments' && !fix) { delete d.kind; delete d.corrects; }
+    if (c === 'documents' && !(Array.isArray(d.body) && Array.isArray(d.parties) && d.from && d.to && DAY.test(d.date) && typeof d.hash === 'string')) return null;
+    if (c === 'deliveries' && typeof d.at !== 'number') return null;
     TEXTS.forEach(function (k) { if (d[k] != null && typeof d[k] !== 'string') d[k] = typeof d[k] === 'number' ? String(d[k]) : ''; });
-    if (['payments', 'requests', 'messages', 'activity', 'notices', 'deductions'].indexOf(c) >= 0 && !DAY.test(d.date)) d.date = now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate());
+    if (['payments', 'requests', 'messages', 'activity', 'notices', 'deductions', 'deliveries'].indexOf(c) >= 0 && !DAY.test(d.date)) d.date = now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate());
     ['at', '_o'].forEach(function (k) { if (k in d && !(typeof d[k] === 'number' && isFinite(d[k]))) delete d[k]; });
     if (c === 'messages' && d.promise != null && !DAY.test(d.promise)) d.promise = null;
     if (c === 'requests' && ['open', 'progress', 'done'].indexOf(d.status) < 0) d.status = 'open';
@@ -127,7 +134,7 @@
     var out = {};
     out[''] = landlordDoc(st, phone);
     out['private/settings'] = settingsDoc(st);
-    COLS.forEach(function (c) { (st[c] || []).forEach(function (x) { if (x && x.id && syncs(c, x)) out[c + '/' + x.id] = clean(x); }); });
+    COLS.forEach(function (c) { if (closed[c]) return; (st[c] || []).forEach(function (x) { if (x && x.id && syncs(c, x)) out[c + '/' + x.id] = clean(x); }); });
     var mem = membersFor(st);
     Object.keys(mem).forEach(function (ph) { out['members/' + ph] = mem[ph]; });
     return out;
@@ -136,18 +143,31 @@
 
   function commit(ops) {
     // Not awaited: with no signal Firebase keeps the writes on the device and sends them later.
-    for (var i = 0; i < ops.length; i += BATCH) {
+    var put = function (list) {
       var b = db.batch();
-      ops.slice(i, i + BATCH).forEach(function (op) { if (op.del) b.delete(refFor(op.path)); else b.set(refFor(op.path), op.data); });
-      b.commit().catch(function (e) { console.warn('Landlord Hub sync:', e); setStatus('error'); });
-    }
+      list.forEach(function (op) { if (op.del) b.delete(op.ref); else b.set(op.ref, op.data); });
+      b.commit().catch(function (e) {
+        // One refused record (a locked one, say) must not hold back the others sent with it.
+        if (e && e.code === 'permission-denied' && list.length > 1) return list.forEach(function (op) { put([op]); });
+        console.warn('Landlord Hub sync:', e); setStatus('error');
+      });
+    };
+    ops.forEach(function (op) { op.ref = refFor(op.path); });
+    for (var i = 0; i < ops.length; i += BATCH) put(ops.slice(i, i + BATCH));
   }
 
   /* ---------- First time on an account ---------- */
   api.remoteExists = function (u) { return base(u).get().then(function (d) { return d.exists; }); };
 
   api.upload = function (u, st, phone) {
-    uid = u; shadow = {};
+    uid = u; shadow = {}; closed = {};
+    return knowsLater(u).then(function () { return uploadAll(st, phone); });
+  };
+  // Do the online rules know the newer lists yet?
+  function knowsLater(u) {
+    return Promise.all(Object.keys(LATER).map(function (c) { return base(u).collection(c).limit(1).get().catch(function (e) { if (e && e.code === 'permission-denied') closed[c] = true; }); }));
+  }
+  function uploadAll(st, phone) {
     var want = wanted(st, phone), ops = [];
     Object.keys(want).forEach(function (path) { ops.push({ path: path, data: want[path] }); shadow[path] = stable(want[path]); });
     // Wait for Firebase to confirm the first copy, so the landlord knows it's really online.
@@ -158,11 +178,11 @@
       chunks.push(b.commit());
     }
     return Promise.all(chunks).then(function () { return ops.length; });
-  };
+  }
 
   api.download = function (u) {
     var b = base(u), out = {};
-    return Promise.all([b.get(), b.collection('private').doc('settings').get()].concat(COLS.map(function (c) { return b.collection(c).get(); })))
+    return Promise.all([b.get(), b.collection('private').doc('settings').get()].concat(COLS.map(function (c) { var q = b.collection(c).get(); return LATER[c] ? q.catch(function (e) { if (e && e.code === 'permission-denied') return { docs: [] }; throw e; }) : q; })))
       .then(function (res) {
         var L = res[0].data() || {};
         out.landlord = { id: 'L1', name: L.name || '', phone: local(L.phone), business: L.business || '', email: L.email || '', payout: L.payout || '', joined: L.joined || '' };
@@ -246,7 +266,7 @@
 
   api.start = function (u, h) {
     api.stop();
-    uid = u; hooks = h; shadow = {}; firstSeen = {}; serverSeen = {}; orphans = {}; ready = false;
+    uid = u; hooks = h; shadow = {}; firstSeen = {}; serverSeen = {}; orphans = {}; ready = false; closed = {};
     setStatus('connecting');
     var b = base(uid);
     COLS.forEach(function (c) {
@@ -257,7 +277,11 @@
         if (serverConfirms(c, snap)) changed = true;
         if (changed) hooks.changed();
         setStatus(snap.metadata.fromCache ? (navigator.onLine === false ? 'offline' : 'connecting') : (snap.metadata.hasPendingWrites ? 'sending' : 'online'));
-      }, function (e) { console.warn('Landlord Hub sync:', e); setStatus('error'); }));
+      }, function (e) {
+        console.warn('Landlord Hub sync:', e);
+        if (LATER[c] && e && e.code === 'permission-denied') { closed[c] = true; arrived(c); return; }
+        setStatus('error');
+      }));
     });
     // The members list only needs to be known (what's online), not shown.
     unsubs.push(b.collection('members').onSnapshot(function (snap) {
@@ -345,6 +369,7 @@
       ['payments', 'requests', 'messages', 'tenancies'].forEach(function (c) { q.push([c, b.collection(c).where('tenantId', '==', m.refId)]); });
       ['all', m.propertyId, m.refId].forEach(function (a) { q.push(['notices', N.where('audience', '==', a)]); });
       q.push(['notices', N.where('audience', 'array-contains', m.refId)]);
+      q.push(['deliveries', b.collection('deliveries').where('tenantId', '==', m.refId)]);
     } else {
       q.push(['caretakers', b.collection('caretakers').doc(m.refId)]);
       q.push(['notices', N.where('audience', '==', 'all')]);
@@ -370,7 +395,7 @@
   // Everything a member may see, read once (to open the app on their phone).
   api.downloadMember = function (m) {
     var src = memberSources(m), st = emptyShare();
-    return Promise.all(src.map(function (s) { return s[1].get(); })).then(function (res) {
+    return Promise.all(src.map(function (s) { var q = s[1].get(); return LATER[s[0]] ? q.catch(function () { return { docs: [] }; }) : q; })).then(function (res) {
       res.forEach(function (r, i) {
         var col = src[i][0];
         if (col === 'landlord') { if (r.exists) putLandlord(st, r.data()); return; }
@@ -384,7 +409,9 @@
   var MAY_CREATE = {
     tenant: { payments: function (x, m) { return x.tenantId === m.refId && x.status === 'pending' && x.by === 'tenant'; },
       requests: function (x, m) { return x.tenantId === m.refId && x.status === 'open'; },
-      messages: function (x) { return x.from === 'tenant'; }, activity: function () { return true; } },
+      messages: function (x) { return x.from === 'tenant'; }, activity: function () { return true; },
+      // "Reached their phone" and "opened": the tenant's own app says so, about itself.
+      deliveries: function (x, m) { return !closed.deliveries && x.tenantId === m.refId && x.channel === 'app' && (x.event === 'delivered' || x.event === 'opened'); } },
     caretaker: { payments: function (x) { return x.by === 'caretaker' && x.method === 'Cash' && x.status === 'confirmed'; },
       activity: function () { return true; } },
   };
@@ -403,6 +430,7 @@
           var ok = MAY_CREATE[m.role][c];
           if (!ok || !ok(x, m)) return;
           // What the rules expect on a new record from a member.
+          if (c === 'deliveries') x.propertyId = m.propertyId;
           if (c === 'payments' || c === 'requests') x.propertyId = m.role === 'tenant' ? m.propertyId : (tenantProp[x.tenantId] || x.propertyId || '');
           if (c === 'messages') { x.propertyId = m.propertyId; x.tenantId = m.refId; x.read = false; }
           if (c === 'activity') x.byPhone = myPhone;
@@ -426,14 +454,14 @@
 
   api.startMember = function (m, h) {
     api.stop();
-    member = m; hooks = h; shadow = {}; memberData = {}; ready = false;
+    member = m; hooks = h; shadow = {}; memberData = {}; ready = false; closed = {};
     setStatus('connecting');
     var src = memberSources(m), pending = src.length;
     var settled = function () { if (--pending === 0) { ready = true; memberPush(); } };
     src.forEach(function (s) {
       var col = s[0], ref = s[1], first = true;
       var done = function () { if (first) { first = false; settled(); } };
-      var fail = function (e) { console.warn('Landlord Hub sync:', e); setStatus('error'); done(); };
+      var fail = function (e) { console.warn('Landlord Hub sync:', e); if (LATER[col]) closed[col] = true; else setStatus('error'); done(); };
       if (col === 'landlord') {
         unsubs.push(ref.onSnapshot(function (d) { if (d.exists) { putLandlord(hooks.get(), d.data()); hooks.changed(); } done(); }, fail));
       } else if (isDoc(ref)) {
@@ -484,6 +512,21 @@
   api.reportLinkPayment = function (lid, p) {
     // Waits for the server, so the tenant only sees "Sent" once it really arrived.
     return db.collection('landlords').doc(lid).collection('payments').doc(p.id).set(clean(p));
+  };
+
+  /* Signed copies (scanned pages): landlords/{uid}/files/{id}. Written once; the rules refuse any change or
+     removal. Each page is kept as bytes and is at most about 680 KB. */
+  api.putFile = function (meta, bytes) {
+    if (!uid) return Promise.reject(new Error('Not syncing'));
+    var ref = base(uid).collection('files').doc(meta.id);
+    return ref.get({ source: 'server' }).then(function (d) {
+      if (d.exists) { if (d.data().hash !== meta.hash) throw new Error('A different page is already online'); return; }
+      return ref.set(Object.assign({}, meta, { size: bytes.length, at: Date.now(), data: fb.firestore.Blob.fromUint8Array(bytes) }));
+    });
+  };
+  api.getFile = function (id) {
+    if (!uid) return Promise.resolve(null);
+    return base(uid).collection('files').doc(id).get().then(function (d) { return d.exists ? d.data().data.toUint8Array() : null; });
   };
 
   api.tidy = tidy;

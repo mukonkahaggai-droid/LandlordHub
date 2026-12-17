@@ -225,6 +225,7 @@
     let changed = false;
     state.rooms = state.rooms || [];
     state.tenancies = state.tenancies || [];
+    ['documents', 'proofs', 'deliveries'].forEach((k) => { if (!Array.isArray(state[k])) { state[k] = []; changed = true; } });
     const props = {}; (state.properties || []).forEach((p) => { props[p.id] = p; });
     const houseOf = (u) => u.house || (u.label.includes(' · ') ? u.label.split(' · ')[0] : u.label);
     // Rooms
@@ -936,11 +937,16 @@
      by the due date, with a few days' grace, because mobile money and bank transfers can take a
      day or two to show. Only payments the landlord recorded or confirmed count. */
   LH.REF_GRACE_DAYS = 3;
+  // Payments that really stand: without the corrected ones and their correcting entries (docs.js).
+  LH.standing = function (pays) {
+    const off = new Set(pays.filter((p) => p.kind === 'correction').map((p) => p.corrects));
+    return pays.filter((p) => p.kind !== 'correction' && !off.has(p.id));
+  };
   LH.rentRecord = function (state, t, today) {
     const ctn = LH.currentTenancy(state, t);
     const u = (ctn && LH.spaceOf(state, ctn)) || state.units.find((x) => x.id === t.unitId);
     const due = LH.tenantPeriods(state, t, today).filter((p) => p.due <= today);
-    const pays = state.payments.filter((p) => p.tenantId === t.id && p.status === 'confirmed')
+    const pays = LH.standing(state.payments).filter((p) => p.tenantId === t.id && p.status === 'confirmed')
       .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     let i = 0, left = 0, lastDate = null;
     const periods = due.map((per) => {

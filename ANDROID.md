@@ -162,6 +162,7 @@ Use the test numbers in `local/firebase-test-login.txt` (they never send an SMS)
 | `android/app/src/main/java/com/voltatech/landlordhub/PaymentNotificationListener.java` | Sees the messages app's pop-ups, keeps only MoMo / Airtel / Zamtel "money received" ones |
 | `android/.../SmsStore.java` | Trusted sender names, and holds payments until the app opens |
 | `android/.../SmsReaderPlugin.java` | Opens the Notification access screen and hands payments to the app |
+| `android/.../DocFilesPlugin.java` | Opens the phone's share screen for a document's PDF or signed page (print, save, send) |
 | `android/app/src/main/AndroidManifest.xml` | The notification reader, Share → Landlord Hub |
 | `scripts/build-www.js` | Copies the web app into `www/` for Android |
 | `capacitor.config.json` | App name and ID (`com.voltatech.landlordhub`) |

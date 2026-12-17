@@ -39,6 +39,11 @@ landlords/{landlordUid}                 name, phone (+260…), business, email, 
                                         promise (a date the tenant says they'll pay, or null), text (max 500), date, at, read
   activity/{id}                         date, who, byPhone, text
   deductions/{id}                       amount, reason, propertyId, date, note
+  documents/{id}                        LHD-2026-XXXXXX: type, title, tenantId, body, witness, status (awaiting | signed | cancelled),
+                                        hash (its fingerprint), signed: { how (otp | print), by, at, hash, files }, replaces
+  proofs/{id}                           the separate proof of a signing: the document's hash, the signature's hash, how, by, at
+  files/{id}                            one page of a signed copy (at most 680 KB) and its hash
+  deliveries/{id}                       one line of proof of delivery: ref (notice or document), tenantId, channel, phone, event, at
   private/settings                      reminders, remindedAt
   counters/receipts                     next (the next receipt number)
 ```
@@ -96,10 +101,12 @@ As a backstop, the rules refuse any record that contains `nrc`, `nrcVerified`, `
 | Rooms | everything | read at their properties | nothing |
 | Tenancies | everything | read at their properties | read all of their own (including past ones) |
 | Tenants | everything | read tenants in their properties | read their own record |
-| Payments | everything | read for their properties; **add cash only**, confirmed, with a receipt | read their own; **report** a payment as *waiting for confirmation* |
-| Notices | everything | read for their properties and "all" | read for their property and "all" |
+| Payments | add, confirm or reject a reported one; **a confirmed payment is locked** and only a correcting entry can be added | read for their properties; **add cash only**, confirmed, with a receipt | read their own; **report** a payment as *waiting for confirmation* |
+| Notices | add; the words are locked once sent | read for their properties and "all" | read for their property and "all" |
 | Repairs | everything | read for their properties; change **only the status** | read their own; report a new one |
 | Messages | read all, write to any tenant, mark tenants' messages read | nothing | read their own conversation, write to their landlord, mark the landlord's messages read |
+| Documents, proofs, signed pages | add; a waiting document can be signed or cancelled **once**, then it is locked | nothing | nothing |
+| Proof of delivery | add lines, never change them | nothing | add "reached" and "opened" for their own app |
 | Activity log | everything | add entries under their own number | add entries under their own number |
 | Deductions, settings | everything | nothing | nothing |
 | Receipt counter | read, +1 | read, +1 | nothing |
@@ -138,6 +145,18 @@ A person who isn't signed in, or is signed in but isn't the landlord or one of t
   "sign in with your number". The older invite links still work for a landlord who isn't syncing.
 - **Logging out** removes the share and Firebase's offline copy from the tenant's or caretaker's phone.
 
+## Records nobody can edit
+
+- Payments, notices and documents carry a SHA-256 fingerprint (`docs.js`), worked out the same way on every device.
+  The app shows a warning on a record that no longer matches it.
+- A wrong payment is fixed with **Fix a mistake**: a correcting entry `x-<paymentId>` takes the amount back off, and
+  a new receipt is made if money did come. The first receipt stays, marked as corrected.
+- The lock is enforced online by `firestore.rules` (`npm run test:rules`). **It only takes effect once the rules are
+  deployed.** Until then documents and delivery lines stay on the device. Someone with owner access to the Firebase
+  project can still change data, so a real write-once copy needs storage with a retention lock.
+- The app can't see WhatsApp or SMS delivery. It logs when the message was opened to send, and the landlord marks the
+  ticks they see. Only the tenant's own app reports "reached" and "opened" by itself.
+
 ## How syncing works (Phase 3, `sync.js`)
 
 - The app keeps working from its own copy of the records on the device. When a landlord signed in with
@@ -155,6 +174,10 @@ A person who isn't signed in, or is signed in but isn't the landlord or one of t
 - The demo never syncs.
 
 ## Still to settle
+
+- **Where documents are kept:** the plan asks for servers in Zambia. This database is in Johannesburg (africa-south1).
+- **Second copy:** the daily backup of `proofs` to another location isn't set up.
+- **Document wording:** the 17 templates in `docs.js` need a Zambian lawyer's check before real use.
 
 - **Receipt numbers (done):** each of the landlord's devices reserves a block of 20 numbers from
   `counters/receipts` in a transaction while online and uses them offline, so two devices never give out

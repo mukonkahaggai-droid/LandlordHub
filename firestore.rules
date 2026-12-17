@@ -10,6 +10,10 @@ rules_version = '2';
 //     payments/{id}  notices/{id}  requests/{id}  messages/{id}  activity/{id}  deductions/{id}
 //     private/settings                     reminders and other landlord-only settings
 //     counters/receipts                    { next } for receipt numbers
+//     documents/{id}  proofs/{id}  files/{id}  deliveries/{id}   signed documents and proof of delivery
+//
+// Records nobody can edit: once saved, confirmed payments, notices, signed documents, their proofs, scanned
+// pages and the delivery log can't be changed or deleted by anyone, the landlord included.
 //
 // Landlord Hub keeps names and phone numbers only. It never collects NRC, passport or TPIN numbers,
 // and as a backstop these rules refuse any record that contains one.
@@ -32,6 +36,16 @@ service cloud.firestore {
 
     // ---------- Checks on what is written ----------
     function isAmount(v) { return v is number && v > 0 && v < 100000000; }
+    // A correcting entry takes one payment back off. Its id names the payment, so there can only be one.
+    function isCorrection(d, id) {
+      return d.get('kind', '') == 'correction' && d.get('corrects', null) is string && id == 'x-' + d.corrects
+        && d.amount is number && d.amount < 0 && d.amount > -100000000 && d.status == 'confirmed'
+        && d.get('reason', null) is string && d.reason.size() > 0 && d.reason.size() <= 300;
+    }
+    // Only these fields differ between the record as it is and as it would become.
+    function onlyChanges(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
+    // A fingerprint may be added once; after that it can't change.
+    function sealKept() { return !('seal' in resource.data) || request.resource.data.seal == resource.data.seal; }
     function isMessageText(v) { return v is string && v.size() > 0 && v.size() <= 500; }
     function noSecrets(d) { return !('nrc' in d) && !('tpin' in d) && !('passport' in d) && !('nrcVerified' in d); }
     // Records a tenant or caretaker creates may only carry the app's own fields, at sensible lengths,
@@ -141,7 +155,8 @@ service cloud.firestore {
           || caretakerHas(lid, resource.data.propertyId)
           || (isTenant(lid) && resource.data.tenantId == member(lid).refId);
 
-        allow create: if isLandlord(lid) && isAmount(request.resource.data.amount)
+        allow create: if isLandlord(lid) && ((isAmount(request.resource.data.amount) && !('kind' in request.resource.data))
+                || isCorrection(request.resource.data, payid))
           // A tenant reports a payment ("I paid another way"); the landlord confirms it later.
           || (isTenant(lid)
               && request.resource.data.tenantId == member(lid).refId
@@ -164,8 +179,13 @@ service cloud.firestore {
         // Anyone holding the tenant's pay link reports a payment, waiting for the landlord to confirm.
         allow create: if linkPayment(lid, request.resource.data, payid);
 
-        // Only the landlord confirms, rejects, corrects or deletes payments.
-        allow update, delete: if isLandlord(lid);
+        // Only the landlord confirms or rejects a reported payment, without changing who paid or how much.
+        // After that it is locked: only its place in lists, its links and a first fingerprint may be filled in.
+        allow update: if isLandlord(lid) && sealKept()
+          && (onlyChanges(['_o', 'propertyId', 'tenancyId', 'seal'])
+              || (resource.data.status == 'pending' && request.resource.data.status in ['pending', 'confirmed', 'rejected']
+                  && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['amount', 'tenantId', 'date', 'by', 'kind', 'corrects'])));
+        allow delete: if false;
       }
 
       match /notices/{nid} {
@@ -176,7 +196,10 @@ service cloud.firestore {
           || (isTenant(lid) && (resource.data.audience in ['all', member(lid).propertyId, member(lid).refId]
               || member(lid).refId in resource.data.audience))
           || (isCaretaker(lid) && (resource.data.audience == 'all' || resource.data.audience in member(lid).propertyIds));
-        allow write: if isLandlord(lid);
+        allow create: if isLandlord(lid);
+        // What a notice says and who it was for never changes once saved.
+        allow update: if isLandlord(lid) && sealKept() && onlyChanges(['sentTo', 'seal', '_o']);
+        allow delete: if false;
       }
 
       match /requests/{rid} {
@@ -232,6 +255,47 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['id', 'date', 'who', 'text', 'at', 'byPhone', '_o'])
           && ownId(request.resource.data, aid) && stamped(request.resource.data) && short(request.resource.data, 'who', 80)
           && short(request.resource.data, 'text', 300));
+      }
+
+      // Documents. One waiting for its signed copy can become signed (or cancelled); its words never change,
+      // and a signed one never changes at all. A new version is a new document.
+      match /documents/{docid} {
+        allow read: if isLandlord(lid);
+        allow create: if isLandlord(lid) && noSecrets(request.resource.data) && request.resource.data.id == docid
+          && request.resource.data.hash is string && request.resource.data.hash.size() == 64
+          && request.resource.data.status in ['awaiting', 'signed', 'cancelled'];
+        allow update: if isLandlord(lid) && (onlyChanges(['_o'])
+          || (resource.data.status == 'awaiting' && onlyChanges(['status', 'signed', '_o'])
+              && request.resource.data.status in ['signed', 'cancelled']));
+        allow delete: if false;
+      }
+      // The proof, kept apart from the document: its fingerprint, who signed, when, how, and any witness.
+      match /proofs/{docid} {
+        allow read: if isLandlord(lid);
+        allow create: if isLandlord(lid) && noSecrets(request.resource.data) && request.resource.data.documentId == docid;
+        allow update: if isLandlord(lid) && onlyChanges(['_o']);
+        allow delete: if false;
+      }
+      // The scanned pages of signed copies: written once.
+      match /files/{fid} {
+        allow read: if isLandlord(lid);
+        allow create: if isLandlord(lid) && request.resource.data.id == fid && request.resource.data.hash is string
+          && request.resource.data.data is bytes && request.resource.data.data.size() <= 720000
+          && request.resource.data.mime in ['image/jpeg', 'application/pdf'];
+        allow update, delete: if false;
+      }
+      // The delivery log: lines are added, never changed. A tenant's own app adds "reached their phone" and "opened".
+      match /deliveries/{did} {
+        allow read: if isLandlord(lid) || (isTenant(lid) && resource.data.tenantId == member(lid).refId);
+        allow create: if isLandlord(lid)
+          || (isTenant(lid)
+              && request.resource.data.keys().hasOnly(['id', 'kind', 'ref', 'tenantId', 'propertyId', 'channel', 'phone', 'event', 'date', 'at', '_o'])
+              && request.resource.data.tenantId == member(lid).refId && request.resource.data.kind == 'notice'
+              && request.resource.data.channel == 'app' && request.resource.data.event in ['delivered', 'opened']
+              && ownId(request.resource.data, did) && stamped(request.resource.data)
+              && short(request.resource.data, 'ref', 64) && short(request.resource.data, 'phone', 20) && short(request.resource.data, 'propertyId', 64));
+        allow update: if isLandlord(lid) && onlyChanges(['_o', 'propertyId']);
+        allow delete: if false;
       }
 
       match /deductions/{did} {
