@@ -567,15 +567,11 @@
 
   /* ---------- Shared numbers ---------- */
   // Every tenant counts, past ones too, at every home they had; with a property, only that property's rent.
-  function monthStats(y, m, propertyId) {
-    let expected = 0;
-    const here = (u) => !propertyId || (u && u.propertyId === propertyId);
-    const homeOf = (p, t) => { const tn = p.tenancyId && byId(state.tenancies || [], p.tenancyId); return (tn && LH.spaceOf(state, tn)) || unitOf(t); };
-    for (const t of state.tenants) for (const p of LH.tenantPeriods(state, t, T())) if (here(homeOf(p, t)) && p.due.getFullYear() === y && p.due.getMonth() === m) expected += p.amount;
-    const received = sum(state.payments.filter((p) => p.status === 'confirmed' && here(placeOfPayment(p)) && parse(p.date).getFullYear() === y && parse(p.date).getMonth() === m), (p) => p.amount);
-    const deductions = sum(deductionsIn(y, m), (d) => d.amount);
-    return { expected, received, deductions };
-  }
+  // The figures themselves are worked out in core.js and checked in tests/money.test.js.
+  const monthStats = (y, m, propertyId) => LH.monthStats(state, y, m, T(), propertyId);
+  // Who has not paid: rent past its due day still unpaid, past tenants who left owing included.
+  // → [{ t, a, past }], the longest late first.
+  const lateList = () => LH.lateTenants(state, T());
   const deductionsIn = (y, m) => (state.deductions || []).filter((d) => { const x = parse(d.date); return x.getFullYear() === y && (m === undefined || x.getMonth() === m); });
 
   // Three bars per month: expected (grey), received (accent) and deductions (dark neutral).
@@ -759,11 +755,11 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   L.home = function () {
     const t = T(), hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    const accts = activeTenants().map((x) => ({ t: x, a: acct(x) }));
     const ms = monthStats(t.getFullYear(), t.getMonth());
-    const outstanding = sum(accts, (s) => Math.max(0, s.a.balance));
-    const overdue = accts.filter((s) => s.a.status === 'overdue' || (s.a.status === 'partial' && s.a.daysLate > 0)).sort((x, y) => y.a.daysLate - x.a.daysLate);
-    const overdueSum = sum(overdue, (s) => s.a.overdue);
+    // Still owed: everyone's unpaid rent, including tenants who moved out owing.
+    const outstanding = Math.round(sum(state.tenants, (x) => Math.max(0, acct(x).balance)) * 100) / 100;
+    const overdue = lateList();
+    const overdueSum = Math.round(sum(overdue, (s) => s.a.overdue) * 100) / 100;
     const pct = ms.expected ? Math.min(100, Math.round((ms.received / ms.expected) * 100)) : 0;
     const pending = state.payments.filter((p) => p.status === 'pending');
     const recent = state.payments.filter((p) => p.status === 'confirmed').sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 5);
@@ -799,7 +795,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
             ['button', 'data-action="smsPay"', 'sms', 'Record from a payment SMS', 'Paste MTN MoMo or Airtel Money messages'],
             ['a', 'href="#/payments"', 'receipt', 'Payments and receipts', 'See every payment and open its receipt'],
             ['a', 'href="#/collections"', 'chart', 'See graphs of your money', `${money(ms.received)} received in ${monthName}`],
-            ['button', 'data-action="jump" data-to="sec-attention"', 'clock', 'Who has not paid', overdue.length ? `${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late · ${money(overdueSum)}` : 'Everyone has paid', overdue.length ? 'warn' : ''],
+            ['button', 'data-action="jump" data-to="sec-attention"', 'clock', 'Who has not paid', overdue.length ? `${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late · ${money(overdueSum)}` : 'Nobody is late', overdue.length ? 'warn' : ''],
             ['button', 'data-action="helper" data-flow="remind"', 'bell', 'Send reminders', overdue.length ? `${overdue.length} late · choose who gets a WhatsApp or SMS` : 'Remind tenants who owe rent'],
             ['button', 'data-action="newNotice"', 'notice', 'Send a notice', 'Tell tenants about water, power or rent'],
             ['a', 'href="#/documents"', 'file', 'Documents', awaitingDocs().length ? `${awaitingDocs().length} waiting for a signed copy` : 'Agreements, receipts, demand letters and notices to sign'],
@@ -828,7 +824,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
           <section class="section jump-target" id="sec-attention">
             <div class="section-head"><h2>Needs attention</h2>${overdue.length > 1 ? `<button class="link-btn" data-action="remindAll">Remind all ${overdue.length}</button>` : ''}</div>
             <div class="list">
-              ${overdue.length ? overdue.map((s) => `<div class="row-wrap">${tenantRow(s.t, { noEnd: true, meta: `<span class="num" style="color:var(--text);font-weight:600">${money(s.a.overdue)}</span> · <span style="color:var(--overdue)">${s.a.daysLate} day${s.a.daysLate === 1 ? '' : 's'} late</span>` })}<button class="btn sm" data-action="remind" data-id="${esc(s.t.id)}">Remind</button></div>`).join('')
+              ${overdue.length ? overdue.map((s) => `<div class="row-wrap">${tenantRow(s.t, { noEnd: true, meta: `<span class="num" style="color:var(--text);font-weight:600">${money(s.a.overdue)}</span> · <span style="color:var(--overdue)">${s.a.daysLate} day${s.a.daysLate === 1 ? '' : 's'} late</span>${s.past ? ' · Moved out' : ''}` })}<button class="btn sm" data-action="remind" data-id="${esc(s.t.id)}">Remind</button></div>`).join('')
                 : `<div class="empty">Everyone is up to date. Nice.</div>`}
             </div>
           </section>
@@ -1175,14 +1171,14 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   /* All collections, one year at a time: chart, month-by-month table and the year's deductions. */
   L.collections = function (yy) {
     const t = T(), now = t.getFullYear();
-    const firstYear = Math.min(now, ...state.payments.map((p) => Number(p.date.slice(0, 4))), ...(state.deductions || []).map((d) => Number(d.date.slice(0, 4))));
-    const years = []; for (let y = now; y >= firstYear; y--) years.push(y);
+    const years = LH.moneyYears(state, t);
     const y = years.includes(Number(yy)) ? Number(yy) : now;
     const lastM = y === now ? t.getMonth() : 11;
     const months = [];
     for (let m = 0; m <= lastM; m++) months.push({ m, label: LH.MONTHS[m], ...monthStats(y, m) });
-    const tot = { expected: sum(months, (x) => x.expected), received: sum(months, (x) => x.received), deductions: sum(months, (x) => x.deductions) };
-    const kept = tot.received - tot.deductions;
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const tot = { expected: r2(sum(months, (x) => x.expected)), received: r2(sum(months, (x) => x.received)), deductions: r2(sum(months, (x) => x.deductions)) };
+    const kept = r2(tot.received - tot.deductions);
     const rate = tot.expected ? Math.round((tot.received / tot.expected) * 100) : 0;
     const ded = deductionsIn(y).sort((a, b) => (a.date < b.date ? 1 : -1));
     const propName = (id) => (id ? (byId(state.properties, id) || {}).name || 'Property' : 'All properties');
@@ -1272,7 +1268,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const t = T(), wk = LH.addDays(t, -6);
     const week = sum(state.payments.filter((p) => p.status === 'confirmed' && parse(p.date) >= wk && parse(p.date) <= t), (p) => p.amount);
     const ms = monthStats(t.getFullYear(), t.getMonth());
-    const late = activeTenants().map(acct).filter((a) => a.overdue > 0);
+    const late = lateList().map((s) => s.a);
     const pend = state.payments.filter((p) => p.status === 'pending').length;
     return `Landlord Hub · week of ${fmtDay(wk)}–${fmtDay(t)}\n` +
       `Received this week: ${money(week)}\n` +
@@ -1313,8 +1309,9 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
      choice or typing; a wrong answer gets a plain explanation and the same question again. */
   const freeSpaces = (pid) => state.units.filter((u) => u.propertyId === pid && !tenantIn(u)).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   const propsWithSpace = () => liveProps().filter((p) => freeSpaces(p.id).length);
-  const owingTenants = () => activeTenants().filter((t) => acct(t).balance > 0).sort((a, b) => acct(b).balance - acct(a).balance);
-  const lateTenants = () => activeTenants().filter((t) => { const a = acct(t); return a.overdue > 0; });
+  // Everyone who owes or is late, tenants who moved out owing included, so the counts match Home.
+  const owingTenants = () => state.tenants.filter((t) => acct(t).balance > 0).sort((a, b) => acct(b).balance - acct(a).balance);
+  const lateTenants = () => lateList().map((s) => s.t);
   const daysAgo = (n) => iso(LH.addDays(T(), -n));
   const amountOf = (v) => { const n = Number(String(v).replace(/[k,\s]/gi, '')); return Math.round(n * 100) / 100; };
 
@@ -1480,7 +1477,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       intro: "Let's record a payment. I will ask you one question at a time.",
       steps: [
         { key: 'tenant', type: 'choice', ask: () => 'Who paid? Tap their name, or type it.', allowText: 'Type a name',
-          choices: () => { const owe = owingTenants(), rest = activeTenants().filter((t) => !owe.includes(t)); return [...owe, ...rest].slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: acct(t).balance > 0 ? `owes ${money(acct(t).balance)}` : unitOf(t).label })); },
+          choices: () => { const owe = owingTenants().filter((t) => !t.ended), rest = activeTenants().filter((t) => !owe.includes(t)); return [...owe, ...rest].slice(0, 8).map((t) => ({ value: t.id, label: t.name, sub: acct(t).balance > 0 ? `owes ${money(acct(t).balance)}` : unitOf(t).label })); },
           match: (v) => { const words = String(v).toLowerCase().split(/\s+/).filter(Boolean); const hits = activeTenants().filter((t) => words.every((w) => t.name.toLowerCase().includes(w))); return hits; },
           show: (v) => byId(state.tenants, v).name },
         { key: 'amount', type: 'number', ask: (a) => { const t = byId(state.tenants, a.tenant), x = acct(t); return `How much did ${first(t.name)} pay?${x.balance > 0 ? ` ${first(t.name)} owes ${money(x.balance)}.` : ''}`; }, placeholder: 'e.g. 1500',
@@ -3796,7 +3793,7 @@ We never sell your data or use it for adverts.</div>
     receipt: (d) => receiptSheet(d.id),
     checkReceipt: () => checkReceiptSheet(),
     remind: (d) => remindSheet([d.id]),
-    remindAll: () => remindSheet(activeTenants().filter((t) => { const a = acct(t); return a.status === 'overdue' || (a.status === 'partial' && a.daysLate > 0); }).map((t) => t.id)),
+    remindAll: () => remindSheet(lateTenants().map((t) => t.id)),
     tenantFilter: (d) => { ui.tenantFilter = d.f; render(); },
     addPropBack: (d, el) => {
       const form = el.closest('form'); if (!form) return;

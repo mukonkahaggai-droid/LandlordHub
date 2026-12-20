@@ -331,6 +331,56 @@
     return res;
   };
 
+  /* ---------- Money in, month by month, and who is late ----------
+     The figures on Home, "See graphs of your money" (Collections) and "Who has not paid".
+     Checked against a separate, plainly written calculation in tests/money.test.js. */
+  const r2 = (n) => Math.round(n * 100) / 100;
+  // The home a tenant has now, or had last.
+  const homeNow = (state, t) => {
+    if (!t) return null;
+    const u = (state.units || []).find((x) => x.id === t.unitId); if (u) return u;
+    const tn = LH.currentTenancy(state, t);
+    return tn ? LH.spaceOf(state, tn) || { propertyId: tn.propertyId || '' } : null;
+  };
+  // Where a payment belongs: the home the tenant had when paying, not the one they have now.
+  LH.placeOfPayment = (state, p) => {
+    const tn = p.tenancyId && (state.tenancies || []).find((x) => x.id === p.tenancyId);
+    return (tn && LH.spaceOf(state, tn)) || homeNow(state, (state.tenants || []).find((t) => t.id === p.tenantId));
+  };
+  /* One month: rent that fell due in it (expected), money that came in (received, by the day it was paid,
+     corrections included) and deductions. Every tenant counts, past ones too, at every home they had.
+     With a property, only that property's rent, money and deductions. */
+  LH.monthStats = function (state, y, m, today, propertyId) {
+    const here = (u) => !propertyId || (!!u && u.propertyId === propertyId);
+    const inMonth = (d) => d.getFullYear() === y && d.getMonth() === m;
+    let expected = 0, received = 0, deductions = 0;
+    (state.tenants || []).forEach((t) => LH.tenantPeriods(state, t, today).forEach((p) => {
+      if (!inMonth(p.due)) return;
+      const tn = p.tenancyId && (state.tenancies || []).find((x) => x.id === p.tenancyId);
+      if (here((tn && LH.spaceOf(state, tn)) || homeNow(state, t))) expected += p.amount;
+    }));
+    (state.payments || []).forEach((p) => { if (p.status === 'confirmed' && inMonth(LH.parse(p.date)) && here(LH.placeOfPayment(state, p))) received += p.amount; });
+    (state.deductions || []).forEach((d) => { if (inMonth(LH.parse(d.date)) && (!propertyId || d.propertyId === propertyId)) deductions += d.amount; });
+    return { expected: r2(expected), received: r2(received), deductions: r2(deductions) };
+  };
+  // The years that have any rent due, money in or deductions, newest first (always this year).
+  LH.moneyYears = function (state, today) {
+    const now = today.getFullYear(), yr = (s) => Number(String(s || '').slice(0, 4)) || now;
+    const first = Math.min(now,
+      ...(state.payments || []).map((p) => yr(p.date)),
+      ...(state.deductions || []).map((d) => yr(d.date)),
+      ...(state.tenancies || []).map((tn) => yr(tn.chargeFrom || tn.moveIn)),
+      ...(state.tenants || []).map((t) => yr(t.since)));
+    const out = []; for (let y = now; y >= first; y--) out.push(y);
+    return out;
+  };
+  /* Who has not paid: everyone with rent past its due day still unpaid, the longest late first.
+     A tenant who moved out still owing counts too (marked past). */
+  LH.lateTenants = (state, today) => (state.tenants || [])
+    .map((t) => ({ t, a: LH.account(state, t, today), past: !!t.ended }))
+    .filter((s) => s.a.overdue > 0)
+    .sort((x, y) => y.a.daysLate - x.a.daysLate || y.a.overdue - x.a.overdue);
+
   /* ---------- Reading mobile money messages ----------
      Finds payments in the "money received" SMS that MTN MoMo, Airtel Money and Zamtel Kwacha send.
      Wording differs between networks and changes over time, so this looks for the parts every such
