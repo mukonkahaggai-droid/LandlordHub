@@ -1088,6 +1088,16 @@ fieldset.field legend { padding: 0; }
 .seal svg { color: var(--paid); margin-top: 1px; }
 .seal.bad { color: var(--overdue); font-weight: 650; }
 .seal.bad svg { color: var(--overdue); }
+/* Checking a receipt: a slim row on the Payments screen, and what the check finds. */
+.check-receipt { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 12px; padding: 11px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.check-receipt > svg:first-child { color: var(--accent); flex: none; }
+.check-receipt .chev { margin-left: 2px; }
+.rc-line { display: flex; gap: 8px; align-items: flex-start; font-size: calc(15px * var(--ts)); line-height: 1.35; }
+.rc-line svg { color: var(--paid); margin-top: 2px; flex: none; }
+.rc-print { display: grid; gap: 2px; margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: var(--surface-2); }
+.rc-print .r-cap { margin: 0; }
+.rc-print .num { font-weight: 700; font-size: calc(16px * var(--ts)); letter-spacing: 0.04em; white-space: nowrap; }
+.rc-found .r-table td { text-align: right; }
 .r-stamp.off { color: var(--overdue); border-color: var(--overdue); font-size: calc(12px * var(--ts)); letter-spacing: 0.08em; }
 .proof + .proof { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .proof-line { display: flex; gap: 8px; margin-top: 8px; font-size: calc(14px * var(--ts)); line-height: 1.4; }

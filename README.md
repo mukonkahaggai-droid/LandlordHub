@@ -29,6 +29,7 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 - Notices with templates: water/power, rent increase, late payment, notice to vacate
 - Documents: 17 templates filled in from the records, signed with an SMS code and the app PIN, or printed, signed by hand and photographed (with an optional witness)
 - Locked records: payments and notices are fingerprinted; mistakes are fixed with a correcting entry. Proof of delivery for notices and documents
+- Check a receipt (Payments): find a receipt by its number or fingerprint, compare the fingerprint on the paper, and open it
 - Repairs, caretakers (limited permissions), automatic reminder schedule, activity log
 - Reports: income by month and property, ZRA rental income estimate, CSV export, weekly WhatsApp summary
 - Account & privacy: payout wallet, export or delete data. No NRC, passport or TPIN is ever asked for or stored

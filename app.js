@@ -864,6 +864,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
         <div class="card stat hero"><div class="label">This month</div><div class="value">${money(sum(thisMonth, (p) => p.amount))}</div><div class="hint">${LH.standing(thisMonth).length} payment${LH.standing(thisMonth).length === 1 ? '' : 's'}</div></div>
         <div class="card stat"><div class="label">All receipts</div><div class="value">${LH.standing(pays).length}</div><div class="hint">${money(sum(pays, (p) => p.amount))} in total</div></div>
       </div>
+      ${pays.length ? `<button class="check-receipt" type="button" data-action="checkReceipt">${icon('search', 'sm')}<span class="grow">Check a receipt</span><span class="faint small">By its number</span>${icon('chev', 'chev')}</button>` : ''}
       ${pending.length ? `<div class="banner">${icon('clock', 'sm')}<span>${pending.length} payment${pending.length === 1 ? ' is' : 's are'} waiting for you to confirm. A receipt is made once you confirm. <a href="#/home">Go to confirm</a></span></div>` : ''}
       ${groups.map((g) => `<section class="section"><div class="section-head"><h2>${monthLabel(g.key)}</h2><span class="small muted num">${money(sum(g.items, (p) => p.amount))}</span></div>
         <div class="list">${g.items.map((p) => paymentRow(p, { receiptNo: true })).join('')}</div></section>`).join('') || '<div class="empty mt">No payments yet. Record one from the home screen.</div>'}`;
@@ -2615,6 +2616,54 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
       ${session.role === 'landlord' && p.status === 'confirmed' && !fixed ? `<button class="btn ghost block mt-s" data-action="fixPayment" data-id="${esc(p.id)}">${icon('edit', 'sm')}Fix a mistake</button>` : ''}`);
   }
 
+  /* Checking a receipt someone shows you: type its number (or the fingerprint at its foot). If it is one of
+     these records, its fingerprint is shown next, the one on the paper can be compared with it, and the
+     receipt opens. Finding the number is not enough on its own: the amount and date must match too. */
+  function checkReceiptSheet() {
+    ui.rq = ''; ui.rp = '';
+    openSheet(`${sheetHead('Check a receipt')}
+      <p class="small muted" style="margin:0 0 12px">See if a receipt someone shows you is really one of yours, and unchanged.</p>
+      <label class="field" style="margin-bottom:0"><span class="label">Receipt number</span>
+        <input id="rq" class="input num" type="search" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="LH-2026-0042" data-input="receiptQuery"></label>
+      <div class="help">It's at the top of the receipt. You can also type the fingerprint from the bottom.</div>
+      <div id="rq-result" aria-live="polite"></div>`);
+    setTimeout(() => { const el = document.getElementById('rq'); if (el) el.focus(); }, 50);
+  }
+  function receiptCheckHTML(q) {
+    if (!String(q || '').trim()) return '';
+    const f = LH.findReceipt(state, q);
+    if (!f) {
+      const byPrint = LH.looksLikePrint(q);
+      return `<div class="banner warn mt">${icon('info', 'sm')}<span>${byPrint ? 'No receipt with this fingerprint' : 'No receipt with this number'} on this phone. Check what you typed. If it was made on another phone, open the app there or let it sync first.</span></div>`;
+    }
+    const p = f.payment, t = byId(state.tenants, p.tenantId), fixed = LH.correctionOf(state, p.id);
+    return `<div class="card pad mt rc-found">
+        <div class="rc-line">${icon('check', 'sm')}<span>Receipt <strong class="num">${esc(p.receipt)}</strong> is in your records</span></div>
+        <div class="rc-print"><span class="r-cap">Its fingerprint</span><span class="num">${p.seal ? LH.shortPrint(p.seal) : 'Not sealed yet'}</span></div>
+        ${f.by === 'number' && p.seal ? `<label class="field mt-s" style="margin-bottom:0"><span class="label">Fingerprint on the receipt you're holding <span class="faint">(optional)</span></span>
+          <input class="input num" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="16 letters and numbers" value="${esc(ui.rp || '')}" data-input="receiptPrint"></label>
+          <div id="rp-result">${printCheckHTML(p, ui.rp)}</div>`
+        : f.by === 'fingerprint' ? `<div class="seal">${icon('shield', 'sm')}<span>The fingerprint you typed belongs to this receipt</span></div>` : ''}
+        <table class="r-table mt-s">
+          <tr><th scope="row">Amount</th><td class="num">${money(p.amount)}</td></tr>
+          <tr><th scope="row">Date paid</th><td>${fmtDate(parse(p.date))}</td></tr>
+          <tr><th scope="row">From</th><td>${esc(t ? t.name : 'A former tenant')}</td></tr>
+          <tr><th scope="row">Paid by</th><td>${esc(p.method || '')}</td></tr>
+        </table>
+        <p class="small muted" style="margin:8px 0 0">Check that the amount and date match the receipt you're holding. If they don't, it was changed.</p>
+        ${fixed ? `<div class="banner warn mt-s">${icon('info', 'sm')}<span>This receipt was later corrected: ${esc(fixed.reason || '')}</span></div>` : ''}
+        ${sealLine('payment', p)}
+      </div>
+      <button class="btn primary block mt" data-action="receipt" data-id="${esc(p.id)}">${icon('receipt', 'sm')}View the receipt</button>`;
+  }
+  function printCheckHTML(p, s) {
+    if (!String(s || '').trim()) return '';
+    if (!LH.looksLikePrint(s)) return '<div class="help">Type all 16 letters and numbers.</div>';
+    if (LH.printMatches(p, s)) return `<div class="seal">${icon('shield', 'sm')}<span>It matches. This is the receipt that was issued.</span></div>`;
+    const other = LH.findReceipt(state, s);
+    return `<div class="seal bad">${icon('info', 'sm')}<span>It doesn't match receipt ${esc(p.receipt)}${other && other.by === 'fingerprint' ? ` (it belongs to ${esc(other.payment.receipt)})` : ''}. The receipt you're holding may have been changed. Don't rely on it.</span></div>`;
+  }
+
   function remindSheet(ids) {
     const list = ids.map((id) => byId(state.tenants, id)).filter(Boolean); if (!list.length) return;
     const one = list.length === 1;
@@ -3744,6 +3793,7 @@ We never sell your data or use it for adverts.</div>
     },
     recordPayment: (d) => { if (session.role !== 'landlord') return recordPaymentSheet(d.id); startHelper('payment', d.id && byId(state.tenants, d.id) ? { tenant: d.id } : {}); },
     receipt: (d) => receiptSheet(d.id),
+    checkReceipt: () => checkReceiptSheet(),
     remind: (d) => remindSheet([d.id]),
     remindAll: () => remindSheet(activeTenants().filter((t) => { const a = acct(t); return a.status === 'overdue' || (a.status === 'partial' && a.daysLate > 0); }).map((t) => t.id)),
     tenantFilter: (d) => { ui.tenantFilter = d.f; render(); },
@@ -4822,6 +4872,12 @@ We never sell your data or use it for adverts.</div>
       const form = el.closest('form');
       form.querySelector('#due-said').textContent = dueSaid(el.value);
       form.querySelectorAll('[data-action=setDueDay]').forEach((c) => c.classList.toggle('active', c.dataset.v === String(Number(el.value))));
+    },
+    receiptQuery: (el) => { ui.rq = el.value; document.getElementById('rq-result').innerHTML = receiptCheckHTML(el.value); },
+    receiptPrint: (el) => {
+      ui.rp = el.value;
+      const f = LH.findReceipt(state, ui.rq || '');
+      if (f) document.getElementById('rp-result').innerHTML = printCheckHTML(f.payment, el.value);
     },
     tenantSearch: (el) => {
       ui.tenantQuery = el.value;

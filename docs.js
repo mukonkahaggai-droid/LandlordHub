@@ -63,6 +63,27 @@
   // 'ok' | 'changed' | 'none' (not sealed yet)
   LH.checkSeal = (kind, rec) => (!rec.seal ? 'none' : rec.seal === LH.fingerprint(kind, rec) ? 'ok' : 'changed');
 
+  /* ---------- Checking a receipt someone is holding ----------
+     Finds a confirmed payment by its receipt number, or by the fingerprint printed on the receipt.
+     Typing is forgiving: any case, spaces or dashes, "2026-42" for LH-2026-0042. */
+  const receiptKey = (s) => {
+    const parts = String(s || '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean).map((x) => (/^\d+$/.test(x) ? String(Number(x)) : x));
+    if (parts[0] !== 'LH') parts.unshift('LH');
+    return parts.length > 1 ? parts.join('-') : '';
+  };
+  const printKey = (s) => String(s || '').toLowerCase().replace(/[\s\-–·]+/g, '');
+  // A fingerprint is at least the 16 letters printed on a receipt, all 0–9 and A–F.
+  LH.looksLikePrint = (s) => /^[0-9a-f]{16,64}$/.test(printKey(s));
+  LH.printMatches = (p, s) => !!(p && p.seal && LH.looksLikePrint(s) && p.seal.startsWith(printKey(s)));
+  // { payment, by: 'number' | 'fingerprint' } or null. Only confirmed payments have receipts.
+  LH.findReceipt = function (state, q) {
+    const pays = (state.payments || []).filter((p) => p.status === 'confirmed' && p.receipt);
+    if (LH.looksLikePrint(q)) { const p = pays.find((x) => LH.printMatches(x, q)); if (p) return { payment: p, by: 'fingerprint' }; }
+    const k = receiptKey(q); if (!k) return null;
+    const p = pays.find((x) => receiptKey(x.receipt) === k);
+    return p ? { payment: p, by: 'number' } : null;
+  };
+
   /* ---------- Correcting a payment ----------
      The wrong payment stays as it was. A correcting entry takes its amount back off, and, if money really
      was paid, a new payment is recorded with the right details. One correction per payment. */

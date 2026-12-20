@@ -42,6 +42,36 @@ check('a changed amount or date shows; the order of the fields does not matter',
   assert.strictEqual(LH.checkSeal('payment', Object.fromEntries(Object.entries({ ...p, _o: 9, propertyId: 'P1' }).reverse())), 'ok');
 });
 
+console.log('Checking a receipt');
+check('a receipt is found by its number, however it is typed', () => {
+  const p = state.payments.find((x) => x.status === 'confirmed' && x.receipt);
+  const [, year, n] = p.receipt.split('-');
+  [p.receipt, p.receipt.toLowerCase(), ` ${p.receipt.replace(/-/g, ' ')} `, `${year}-${Number(n)}`, p.receipt.replace(/-/g, '–')].forEach((q) => {
+    const f = LH.findReceipt(state, q);
+    assert.ok(f, q); assert.strictEqual(f.payment.id, p.id); assert.strictEqual(f.by, 'number');
+  });
+});
+check('a receipt is found by the fingerprint printed on it, or the whole one', () => {
+  const p = state.payments.find((x) => x.status === 'confirmed' && x.seal);
+  [LH.shortPrint(p.seal), LH.shortPrint(p.seal).toLowerCase().replace(/ /g, ''), p.seal].forEach((q) => {
+    const f = LH.findReceipt(state, q);
+    assert.ok(f, q); assert.strictEqual(f.payment.id, p.id); assert.strictEqual(f.by, 'fingerprint');
+  });
+  assert.ok(LH.printMatches(p, LH.shortPrint(p.seal)));
+  assert.ok(!LH.printMatches(p, LH.shortPrint(p.seal).slice(0, 9)), 'too short to count');
+  const other = state.payments.find((x) => x.seal && x.id !== p.id);
+  assert.ok(!LH.printMatches(p, LH.shortPrint(other.seal)));
+});
+check('unknown numbers, pending payments and empty searches find nothing', () => {
+  assert.strictEqual(LH.findReceipt(state, 'LH-1999-0001'), null);
+  assert.strictEqual(LH.findReceipt(state, ''), null);
+  assert.strictEqual(LH.findReceipt(state, 'LH'), null);
+  assert.strictEqual(LH.findReceipt(state, 'ffff ffff ffff ffff'), null);
+  const s = JSON.parse(JSON.stringify(state)), p = s.payments.find((x) => x.receipt);
+  p.status = 'pending';
+  assert.strictEqual(LH.findReceipt(s, p.receipt), null);
+});
+
 console.log('Corrections');
 check('a correction takes the payment back off and leaves the original as it was', () => {
   const s = JSON.parse(JSON.stringify(state)), t = s.tenants[0], before = LH.account(s, t, today);
