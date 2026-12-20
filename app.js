@@ -2300,8 +2300,8 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
   function smsAutoCard() {
     const head = '<section class="section"><div class="section-head"><h2>Automatic MoMo, Airtel and Zamtel payments</h2></div>';
     if (!window.LHNative) {
-      return `${head}
-        <div class="card pad link-card"><span class="at-icon">${icon('sms')}</span><div class="grow"><strong>In the Android app</strong><div class="small muted">Landlord Hub reads the "money received" pop-ups from MTN MoMo, Airtel Money and Zamtel, and takes each payment off the tenant's rent by itself. Here in the browser, use “Record from a payment SMS”.</div></div></div></section>`;
+      return `<section class="section"><div class="section-head"><h2>MoMo, Airtel and Zamtel payments</h2></div>
+        <div class="card pad link-card"><span class="at-icon">${icon('sms')}</span><div class="grow"><strong>In the Android app</strong><div class="small muted">Landlord Hub finds the exact MTN MoMo, Airtel Money or Zamtel message for each payment, so you can check the amount, sender and transaction ID before you confirm it. Here in the browser, paste the message with “Record from a payment SMS”.</div></div></div></section>`;
     }
     const on = smsAutoOn() && smsAccess !== false, lost = smsAutoOn() && smsAccess === false;
     const waiting = smsWaiting();
