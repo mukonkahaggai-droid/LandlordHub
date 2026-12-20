@@ -64,6 +64,15 @@ function owed(state, t, today) {
   });
   return { balance: charged - paid, late, daysLate: oldestLate ? Math.round((today - oldestLate) / 864e5) : 0 };
 }
+// Has some money gone onto the oldest charge not yet fully paid? (Part paid, when it isn't late.)
+function paidOnOldest(state, t, today) {
+  let left = state.payments.filter((p) => p.tenantId === t.id && p.status === 'confirmed').reduce((s, p) => s + p.amount, 0);
+  for (const c of chargesOf(state, t, today)) {
+    if (left >= c.amount - 0.001) { left -= c.amount; continue; }
+    return left > 0;
+  }
+  return false;
+}
 function monthCheck(state, y, m, today) {
   const inMonth = (x) => x.getFullYear() === y && x.getMonth() === m;
   let expected = 0, received = 0, deductions = 0;
@@ -171,6 +180,15 @@ check('a corrected payment no longer counts, so the tenant is late again', () =>
   state.payments.push(LH.correctionFor(state.payments[0], 'Wrong tenant', 'Landlord', 1));
   assert.strictEqual(LH.lateTenants(state, d('2026-09-20')).length, 1);
 });
+check('Late, Part paid, Due and Paid: the words a landlord sees', () => {
+  const word = (paid, day) => { const h = oneFlat({ paid }); return LH.rentState(LH.account(h.state, h.t, d(day))); };
+  assert.strictEqual(word([['2026-09-03', 2000]], '2026-09-20'), 'paid');
+  assert.strictEqual(word([], '2026-09-03'), 'due'); // due on the 5th, nothing paid yet
+  assert.strictEqual(word([['2026-09-02', 500]], '2026-09-03'), 'partial'); // part paid, not late yet
+  assert.strictEqual(word([['2026-09-02', 500]], '2026-09-06'), 'late'); // part paid and past the due day: late
+  assert.strictEqual(word([], '2026-09-06'), 'late');
+  assert.strictEqual(word([['2026-09-03', 9000]], '2026-10-20'), 'paid'); // paid ahead
+});
 check('the longest late comes first', () => {
   const { state } = oneFlat();
   state.units.push({ id: 'U2', propertyId: 'P1', label: 'Flat 2', rent: 1000, service: 0, period: 'month' });
@@ -224,6 +242,10 @@ check('every tenant: what they owe, what is late and for how many days', () => {
       if (c.late > 0.005) { assert.strictEqual(a.daysLate, c.daysLate, `days late (${tag})`); late++; }
       // The status the screens show agrees with the late amount.
       assert.strictEqual(a.status === 'overdue' || (a.status === 'partial' && a.daysLate > 0), a.overdue > 0, `status (${tag})`);
+      // Late / Part paid / Due / Paid, as every screen shows it, agrees with the second calculation.
+      const word = LH.rentState(a);
+      const want = c.late > 0.005 ? 'late' : c.balance > 0.005 ? (paidOnOldest(state, t, today) ? 'partial' : 'due') : 'paid';
+      assert.strictEqual(word, want, `Late / Part paid / Due / Paid (${tag})`);
       tenants++;
     });
     const list = LH.lateTenants(state, today);

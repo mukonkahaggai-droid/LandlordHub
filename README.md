@@ -1,6 +1,6 @@
 # Landlord Hub
 
-Rent management for Zambian landlords, caretakers and tenants. Mobile-first PWA, light on data, works offline.
+Rent management for Zambian landlords and their caretakers. Mobile-first PWA, light on data, works offline.
 
 **Live:** https://mukonkahaggai-droid.github.io/LandlordHub/
 
@@ -10,7 +10,7 @@ Rent management for Zambian landlords, caretakers and tenants. Mobile-first PWA,
 node server.js
 ```
 
-Then open http://localhost:5173. On the sign-in screen, pick **Landlord**, **Tenant** or **Caretaker** to explore with sample data, or enter any Zambian number and any 6-digit code.
+Then open http://localhost:5173. On the sign-in screen, pick **Landlord** or **Caretaker** to explore with sample data, or enter any Zambian number and any 6-digit code.
 
 No build step and no dependencies: plain HTML, CSS and JavaScript.
 
@@ -34,7 +34,7 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 - Reports: income by month and property, ZRA rental income estimate, CSV export, weekly WhatsApp summary
 - Account & privacy: payout wallet, export or delete data. No NRC, passport or TPIN is ever asked for or stored
 
-**Tenant**: balance and due date, Pay button (detects MTN / Airtel from the number and simulates the PIN prompt), "I paid another way" with proof, receipts, notices, repair requests.
+**Tenants** don't sign in to the app. They get reminders, notices and receipts by WhatsApp or SMS, and their pay link (no sign-in) to tell the landlord they've paid. The landlord writes down repairs they report.
 
 **Caretaker**: record cash payments with instant receipts, see balances for assigned properties only.
 
@@ -53,7 +53,7 @@ The Android version reads the "money received" pop-ups from MTN MoMo, Airtel Mon
 
 ## Not real yet (needs a backend)
 
-- Records are kept on each device and, for a landlord signed in with their phone number who turns it on (More → Your records online), synced through Firebase so all their devices show the same records. Tenants and caretakers using their own phones come in Phase 4
+- Records are kept on each device and, for a landlord signed in with their phone number who turns it on (More → Your records online), synced through Firebase so all their devices show the same records. Caretakers using their own phones come in Phase 4
 - Sign-in with a phone number and SMS code uses Firebase (project `landlord-hub-volta`, Zambian numbers only, a test number for development). The PIN and fingerprint step is still simulated, and records still live on each device until they move online
 - MTN MoMo / Airtel Money payments are simulated; the real flow needs the Collections API and Airtel Open API with callbacks
 - WhatsApp/SMS reminders open WhatsApp or the SMS app with the message filled in; automatic sending needs WhatsApp Business API and an SMS gateway

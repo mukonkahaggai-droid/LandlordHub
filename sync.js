@@ -100,15 +100,11 @@
   var syncs = function (c, item) { return !(c === 'messages' && item.from === 'tenant') || (('messages/' + item.id) in shadow); };
 
   /* Who may sign in to this landlord's records: one entry per phone number (Phase 4).
-     The rules use it to show a tenant only their home, and a caretaker only their properties. */
+     Only caretakers: tenants don't sign in to the app (they get WhatsApp, SMS and their pay link).
+     A tenant listed here by an older version is taken off at the next sync, so it loses access.
+     The rules show a caretaker only their properties. */
   function membersFor(st) {
-    var unitProp = {}, out = {};
-    (st.units || []).forEach(function (u) { unitProp[u.id] = u.propertyId; });
-    (st.tenants || []).forEach(function (t) {
-      var ph = intl(t.phone);
-      if (t.ended || ph.length !== 13 || out[ph]) return;
-      out[ph] = { phone: ph, role: 'tenant', refId: t.id, propertyId: unitProp[t.unitId] || '', unitId: t.unitId, tenancyId: t.tenancyId || '' };
-    });
+    var out = {};
     (st.caretakers || []).forEach(function (c) {
       var ph = intl(c.phone);
       if (ph.length !== 13 || out[ph]) return;

@@ -374,6 +374,12 @@
     const out = []; for (let y = now; y >= first; y--) out.push(y);
     return out;
   };
+  /* One word for where a tenant stands, the same on every screen. Exactly one applies:
+     late     rent past its due day is still unpaid (part paid or not)
+     partial  part of the rent due is paid, and its due day hasn't passed
+     due      rent is owed, its due day hasn't passed, nothing paid on it yet
+     paid     nothing owed (paid up, or ahead) */
+  LH.rentState = (a) => (a.overdue > 0 ? 'late' : a.balance > 0 ? (a.status === 'partial' ? 'partial' : 'due') : 'paid');
   /* Who has not paid: everyone with rent past its due day still unpaid, the longest late first.
      A tenant who moved out still owing counts too (marked past). */
   LH.lateTenants = (state, today) => (state.tenants || [])
