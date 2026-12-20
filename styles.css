@@ -180,7 +180,6 @@ svg.i.lg { width: 24px; height: 24px; }
   .hide-desk { display: none !important; }
 }
 @media (max-width: 899px) { .hide-mob { display: none !important; } }
-
 /* ---------- Page header ---------- */
 .page-head { display: flex; align-items: center; gap: 12px; padding: 18px 0 14px; min-height: 64px; }
 .page-head h1 { font: 650 calc(22px * var(--ts))/1.2 var(--font-display); letter-spacing: -0.015em; }
@@ -1091,6 +1090,7 @@ fieldset.field legend { padding: 0; }
 /* Checking a receipt: a slim row on the Payments screen, and what the check finds. */
 .check-receipt { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 12px; padding: 11px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .check-receipt > svg:first-child { color: var(--accent); flex: none; }
+.check-receipt .grow { flex: 1; min-width: 0; }
 .check-receipt .chev { margin-left: 2px; }
 .rc-line { display: flex; gap: 8px; align-items: flex-start; font-size: calc(15px * var(--ts)); line-height: 1.35; }
 .rc-line svg { color: var(--paid); margin-top: 2px; flex: none; }

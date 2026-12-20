@@ -859,12 +859,13 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     const groups = [];
     pays.forEach((p) => { const g = groups[groups.length - 1]; if (g && g.key === key(p.date)) g.items.push(p); else groups.push({ key: key(p.date), items: [p] }); });
     const monthLabel = (k) => `${LH.MONTHS_LONG[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}`;
-    return `${head('Payments and receipts', { back: 'home', sub: 'Tap a payment to see, share or save its receipt' })}
+    // Checking a receipt: a button at the top on laptops, a slim row under the totals on phones.
+    return `${head('Payments and receipts', { back: 'home', sub: 'Tap a payment to see, share or save its receipt', action: pays.length ? `<button class="btn sm hide-mob" type="button" data-action="checkReceipt">${icon('search', 'sm')}Check a receipt</button>` : '' })}
       <div class="stats two raised">
         <div class="card stat hero"><div class="label">This month</div><div class="value">${money(sum(thisMonth, (p) => p.amount))}</div><div class="hint">${LH.standing(thisMonth).length} payment${LH.standing(thisMonth).length === 1 ? '' : 's'}</div></div>
         <div class="card stat"><div class="label">All receipts</div><div class="value">${LH.standing(pays).length}</div><div class="hint">${money(sum(pays, (p) => p.amount))} in total</div></div>
       </div>
-      ${pays.length ? `<button class="check-receipt" type="button" data-action="checkReceipt">${icon('search', 'sm')}<span class="grow">Check a receipt</span><span class="faint small">By its number</span>${icon('chev', 'chev')}</button>` : ''}
+      ${pays.length ? `<button class="check-receipt hide-desk" type="button" data-action="checkReceipt">${icon('search', 'sm')}<span class="grow">Check a receipt</span><span class="faint small">By its number</span>${icon('chev', 'chev')}</button>` : ''}
       ${pending.length ? `<div class="banner">${icon('clock', 'sm')}<span>${pending.length} payment${pending.length === 1 ? ' is' : 's are'} waiting for you to confirm. A receipt is made once you confirm. <a href="#/home">Go to confirm</a></span></div>` : ''}
       ${groups.map((g) => `<section class="section"><div class="section-head"><h2>${monthLabel(g.key)}</h2><span class="small muted num">${money(sum(g.items, (p) => p.amount))}</span></div>
         <div class="list">${g.items.map((p) => paymentRow(p, { receiptNo: true })).join('')}</div></section>`).join('') || '<div class="empty mt">No payments yet. Record one from the home screen.</div>'}`;
