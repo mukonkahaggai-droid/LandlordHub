@@ -575,7 +575,7 @@ table.t .r { text-align: right; }
 /* ---------- Notice recipients: tick as many tenants as you like ---------- */
 .recipients { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .recipients > legend { padding: 0; margin-bottom: 8px; }
-.recipients input[type=checkbox] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.recipients input[type=checkbox], .pick-row > input[type=checkbox] { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .pick-box {
   flex: none; width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center;
   border: 2px solid var(--line-strong); background: var(--surface); color: transparent; transition: background .15s, border-color .15s;
@@ -1087,6 +1087,12 @@ fieldset.field legend { padding: 0; }
 .seal svg { color: var(--paid); margin-top: 1px; }
 .seal.bad { color: var(--overdue); font-weight: 650; }
 .seal.bad svg { color: var(--overdue); }
+/* Send reminders: quick choices above the tick list, and SMS / WhatsApp side by side on each row. */
+.remind-quick { flex-wrap: wrap; }
+.remind-quick .chip { white-space: nowrap; }
+.remind-btns { display: flex; gap: 6px; flex: none; }
+.remind-btns .btn { padding-left: 10px; padding-right: 10px; }
+
 /* Checking a receipt: a slim row on the Payments screen, and what the check finds. */
 .check-receipt { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 12px; padding: 11px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .check-receipt > svg:first-child { color: var(--accent); flex: none; }

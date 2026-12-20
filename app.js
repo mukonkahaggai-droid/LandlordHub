@@ -796,7 +796,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
             ['a', 'href="#/payments"', 'receipt', 'Payments and receipts', 'See every payment and open its receipt'],
             ['a', 'href="#/collections"', 'chart', 'See graphs of your money', `${money(ms.received)} received in ${monthName}`],
             ['button', 'data-action="jump" data-to="sec-attention"', 'clock', 'Who has not paid', overdue.length ? `${overdue.length} tenant${overdue.length === 1 ? '' : 's'} late · ${money(overdueSum)}` : 'Nobody is late', overdue.length ? 'warn' : ''],
-            ['button', 'data-action="helper" data-flow="remind"', 'bell', 'Send reminders', overdue.length ? `${overdue.length} late · choose who gets a WhatsApp or SMS` : 'Remind tenants who owe rent'],
+            ['button', 'data-action="remindPick"', 'bell', 'Send reminders', overdue.length ? `${overdue.length} late · choose who gets a WhatsApp or SMS` : 'Choose who gets a WhatsApp or SMS'],
             ['button', 'data-action="newNotice"', 'notice', 'Send a notice', 'Tell tenants about water, power or rent'],
             ['a', 'href="#/documents"', 'file', 'Documents', awaitingDocs().length ? `${awaitingDocs().length} waiting for a signed copy` : 'Agreements, receipts, demand letters and notices to sign'],
             ['a', 'href="#/tenants"', 'users', 'My tenants', `${activeTenants().length} tenants · phone numbers and balances`],
@@ -1541,7 +1541,7 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     ['property', 'building', 'Set up a new property', 'Flats, houses, a boarding house or shops'],
     ['tenant', 'user', 'Set up a new tenant', 'Put a tenant in one of your properties'],
     ['payment', 'wallet', 'Record a payment', 'A tenant paid you'],
-    ['remind', 'bell', 'Send rent reminders', 'To tenants who owe'],
+    ['remind', 'bell', 'Send rent reminders', 'Choose who gets one'],
     ['notice', 'notice', 'Send a notice to tenants', 'Water, power, rent changes and more'],
   ];
   function hubbotSheet() {
@@ -2662,15 +2662,62 @@ From the rent records kept in Landlord Hub, ${fmtDate(T())}.`;
     return `<div class="seal bad">${icon('info', 'sm')}<span>It doesn't match receipt ${esc(p.receipt)}${other && other.by === 'fingerprint' ? ` (it belongs to ${esc(other.payment.receipt)})` : ''}. The receipt you're holding may have been changed. Don't rely on it.</span></div>`;
   }
 
-  function remindSheet(ids) {
+  /* Send reminders, step 1: who gets one. Quick buttons tick everyone late, everyone who owes or all
+     tenants; any name can then be ticked or unticked. Step 2 is remindSheet, one message each. */
+  function remindGroups() {
+    const late = lateList().map((s) => s.t), owing = owingTenants();
+    const rest = activeTenants().filter((t) => !owing.includes(t)).sort((a, b) => a.name.localeCompare(b.name));
+    // Late first (longest late at the top), then the others who owe, then everyone paid up.
+    const list = [...late, ...owing.filter((t) => !late.includes(t)), ...rest];
+    return { list, late, owing, all: activeTenants() };
+  }
+  function remindPickSheet() {
+    const g = remindGroups();
+    if (!g.list.length) return toast('Add a tenant first');
+    const start = new Set((g.late.length ? g.late : g.owing).map((t) => t.id));
+    const sub = (t) => {
+      const a = acct(t), out = a.overdue > 0 ? `<span style="color:var(--overdue)">${money(a.overdue)} late · ${a.daysLate} day${a.daysLate === 1 ? '' : 's'}</span>`
+        : a.balance > 0 ? `Owes ${money(a.balance)} · due ${fmtDay(a.dueDate)}` : `Paid up · next ${money(a.nextAmount)} on ${fmtDay(a.dueDate)}`;
+      return `${out}${t.ended ? ' · Moved out' : ''}`;
+    };
+    const quick = [
+      g.late.length && ['late', `Everyone late (${g.late.length})`],
+      g.owing.length && g.owing.length !== g.late.length && ['owing', `Everyone who owes (${g.owing.length})`],
+      ['all', `All tenants (${g.all.length})`],
+      ['none', 'Untick all'],
+    ].filter(Boolean);
+    openSheet(`${sheetHead('Send reminders')}
+      <form data-form="remindPicked" autocomplete="off">
+        <p class="small muted" style="margin:-4px 0 12px">Tick who should get a reminder. Each message is written with that tenant's own amount and due date.</p>
+        <div class="chips remind-quick" role="group" aria-label="Quick choices">${quick.map(([k, l]) => `<button type="button" class="chip" data-action="remindQuick" data-set="${k}">${l}</button>`).join('')}</div>
+        <div class="pick-list mt-s">${g.list.map((t) => `<label class="pick-row"><input type="checkbox" name="to" value="${esc(t.id)}" data-input="remindTick" ${start.has(t.id) ? 'checked' : ''}><span class="pick-box" aria-hidden="true">${icon('check', 'sm')}</span><span class="grow"><span class="pick-name">${esc(t.name)}</span><span class="pick-sub">${sub(t)}</span></span></label>`).join('')}</div>
+        <div class="pick-count" id="remind-count" aria-live="polite"></div>
+        <button class="btn primary block lg mt" id="remind-go" type="submit">${icon('send')}Write the reminders</button>
+      </form>`);
+    syncRemindPicks(document.querySelector('[data-form=remindPicked]'));
+  }
+  function syncRemindPicks(form) {
+    if (!form) return;
+    const on = [...form.querySelectorAll('input[name=to]:checked')].map((b) => b.value), g = remindGroups();
+    const same = (ts) => ts.length === on.length && ts.every((t) => on.includes(t.id));
+    form.querySelectorAll('[data-action=remindQuick]').forEach((c) => {
+      const k = c.dataset.set, hit = k === 'none' ? false : same(k === 'late' ? g.late : k === 'owing' ? g.owing : g.all);
+      c.classList.toggle('active', hit); c.setAttribute('aria-pressed', hit);
+    });
+    form.querySelector('#remind-count').textContent = on.length ? `${on.length} tenant${on.length === 1 ? '' : 's'} will get a reminder` : 'Nobody ticked yet';
+    form.querySelector('#remind-go').disabled = !on.length;
+  }
+
+  function remindSheet(ids, o = {}) {
     const list = ids.map((id) => byId(state.tenants, id)).filter(Boolean); if (!list.length) return;
     const one = list.length === 1;
+    const back = o.back ? `<button class="btn ghost block mt-s" type="button" data-action="remindPick">${icon('back', 'sm')}Change who gets a reminder</button>` : '';
     openSheet(`${sheetHead(one ? `Remind ${first(list[0].name)}` : `Remind ${list.length} tenants`)}
       ${one ? `<div class="prose small card pad" style="background:var(--surface-2)">${linkText(reminderFor(list[0]))}</div>
         <div class="small faint mt-s">${LH.prettyPhone(list[0].phone)}</div>
         <div class="btn-row mt"><a class="btn primary" href="${LH.waLink(list[0].phone, reminderFor(list[0]))}" target="_blank" rel="noopener" data-after="reminded" data-id="${list[0].id}">${icon('chat', 'sm')}WhatsApp</a><a class="btn" href="${LH.smsLink(list[0].phone, reminderFor(list[0]))}" data-after="reminded" data-id="${list[0].id}">${icon('sms', 'sm')}SMS</a></div>`
       : `<div class="small muted" style="margin-bottom:12px">Each message is already written with the tenant's own amount.</div>
-        <div class="list">${list.map((t) => { const a = acct(t); const sent = state.remindedAt[t.id] === iso(T()); return `<div class="row-wrap"><div class="row static"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${a.balance > 0 ? `${money(a.balance)} owed` : `${money(a.nextAmount)} due ${fmtDay(a.dueDate)}`}</div></div></div><a class="btn sm${sent ? '' : ' primary'}" href="${LH.waLink(t.phone, reminderFor(t))}" target="_blank" rel="noopener" data-after="reminded" data-id="${esc(t.id)}">${sent ? 'Sent' : 'Send'}</a></div>`; }).join('')}</div>`}
+        <div class="list">${list.map((t) => { const a = acct(t); const sent = state.remindedAt[t.id] === iso(T()); return `<div class="row-wrap"><div class="row static"><span class="avatar">${initials(t.name)}</span><div class="grow"><div class="title">${esc(t.name)}</div><div class="meta">${a.balance > 0 ? `${money(a.balance)} owed` : `${money(a.nextAmount)} due ${fmtDay(a.dueDate)}`}${sent ? ' · <span style="color:var(--paid)">Sent today</span>' : ''}</div></div></div><div class="remind-btns"><a class="btn sm" href="${LH.smsLink(t.phone, reminderFor(t))}" data-after="reminded" data-id="${esc(t.id)}" aria-label="SMS ${esc(t.name)}">SMS</a><a class="btn sm${sent ? '' : ' primary'}" href="${LH.waLink(t.phone, reminderFor(t))}" target="_blank" rel="noopener" data-after="reminded" data-id="${esc(t.id)}" aria-label="WhatsApp ${esc(t.name)}">WhatsApp</a></div></div>`; }).join('')}</div>`}${back}
       <div class="small faint mt">${window.LHNative && window.LHNative.notify ? `Rent reminders on this phone are ${rentNotesOn() ? 'on' : 'off'}.` : 'Your phone can remind you when rent is due (Android app).'} <a href="#/reminders" data-action="closeSheet">Reminder settings</a></div>`);
   }
 
@@ -3794,6 +3841,13 @@ We never sell your data or use it for adverts.</div>
     checkReceipt: () => checkReceiptSheet(),
     remind: (d) => remindSheet([d.id]),
     remindAll: () => remindSheet(lateTenants().map((t) => t.id)),
+    remindPick: () => remindPickSheet(),
+    remindQuick: (d, el) => {
+      const form = el.closest('form'), g = remindGroups();
+      const ids = new Set((d.set === 'late' ? g.late : d.set === 'owing' ? g.owing : d.set === 'all' ? g.all : []).map((t) => t.id));
+      form.querySelectorAll('input[name=to]').forEach((b) => { b.checked = ids.has(b.value); });
+      syncRemindPicks(form);
+    },
     tenantFilter: (d) => { ui.tenantFilter = d.f; render(); },
     addPropBack: (d, el) => {
       const form = el.closest('form'); if (!form) return;
@@ -3991,7 +4045,8 @@ We never sell your data or use it for adverts.</div>
     rentNotesOn: () => turnOnRentNotes(),
     helper: (d) => startHelper(d.flow),
     hubbot: () => hubbotSheet(),
-    hubbotGo: (d) => { closeSheet(); setTimeout(() => startHelper(d.flow), 120); },
+    // Reminders open the tick-who-gets-one sheet, not a chat: it is quicker to see everyone at once.
+    hubbotGo: (d) => { if (d.flow === 'remind') return remindPickSheet(); closeSheet(); setTimeout(() => startHelper(d.flow), 120); },
     helperPick: (d, el) => { const v = helper && helper.choiceValues ? helper.choiceValues[Number(d.i)] : undefined; if (v !== undefined) answerHelper(v, el.querySelector('span') ? el.querySelector('span').textContent : undefined); },
     helperSkip: () => answerHelper(''),
     helperListen: () => (helper && helper.listening ? window.LHNative.voice.stop() : helperListen()),
@@ -4457,6 +4512,11 @@ We never sell your data or use it for adverts.</div>
       toast(`Sent. ${first(state.landlord.name)} will confirm it.`);
     },
     payLink: (f, form) => sendPayLink(f, form),
+    remindPicked: (f) => {
+      const ids = f.getAll('to');
+      if (!ids.length) return toast('Tick at least one tenant');
+      remindSheet(ids, { back: true });
+    },
     sendNotice: (f) => {
       const title = f.get('title').trim(), body = f.get('body').trim();
       if (/\[[^\]]+\]/.test(title + body)) return toast('Fill in the [bracketed] parts first');
@@ -4813,6 +4873,7 @@ We never sell your data or use it for adverts.</div>
     },
     pickAll: (el) => { const form = el.closest('form'); form.querySelectorAll('input[name=to]').forEach((b) => { b.checked = el.checked; }); syncPicks(form); },
     pickOne: (el) => syncPicks(el.closest('form')),
+    remindTick: (el) => syncRemindPicks(el.closest('form')),
     // Add property: show the fields for the kind chosen.
     propKind: (el) => {
       const form = el.closest('form'), kind = form.querySelector('[name=kind]:checked').value, boarding = kind === 'boarding';
@@ -5426,6 +5487,7 @@ We never sell your data or use it for adverts.</div>
       const t = byId(state.tenants, after.dataset.id);
       log(`Opened a rent reminder for ${t ? t.name : 'a tenant'}`); save();
       after.textContent = 'Sent'; after.classList.remove('primary');
+      const row = after.closest('.remind-btns'); if (row) row.querySelectorAll('.primary').forEach((b) => b.classList.remove('primary'));
       return;
     }
     const el = e.target.closest('[data-action]');
